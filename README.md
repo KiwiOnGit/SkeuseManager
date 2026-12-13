@@ -15,7 +15,7 @@ Set up and boot [Skeuse](https://github.com/KiwiOnGit/Skeuse): iOS 6.1.4 on an i
 
     ./launch.sh          # or open "Skeuse Manager.app" on macOS
 
-It uses your Python if it has Tk, otherwise it fetches a private one. You need your iPhone SE (1st gen), a good USB cable, about 15 GB free and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
+It uses your Python if it has Tk, otherwise it fetches a private one. You need your iPhone SE (1st gen), a good USB cable, about 15 GB free (25 GB on Linux while the image is built) and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
 
 ![Settings](docs/settings.png)
 

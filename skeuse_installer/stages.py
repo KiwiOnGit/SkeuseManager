@@ -188,7 +188,7 @@ def step_build(c):
     if not ok:
         path = c.ui.pick_file(
             "Choose a Skeuse IPSW",
-            f"{why}\n\nIf you already have a Skeuse IPSW (built on a Mac), choose it here.")
+            f"{why}\n\nIf you already have a Skeuse IPSW (built elsewhere), choose it here.")
         if not path:
             raise StepError(why)
         c.skeuse_ipsw = path

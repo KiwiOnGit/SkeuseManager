@@ -13,7 +13,7 @@ from . import core, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
-RELEASE = "v1.0.0"
+RELEASE = "v1.1.0"
 RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
 
 R = core.REPO
@@ -37,10 +37,13 @@ def env():
     return e
 
 
+PURE = not core.IS_MAC or bool(os.environ.get("SKEUSE_PURE"))   # unpack/write the images in Python (always on Linux)
+
+
 def can_build():
-    """(ok, reason). Building the iOS 6 image needs macOS (hdiutil/asr)."""
-    if not core.IS_MAC:
-        return False, "Building the iOS 6 image currently needs a Mac."
+    """(ok, reason). macOS uses hdiutil/asr; Linux unpacks and writes the images in Python (tools/hfsx.py, hfswriter.py, dmgio.py)."""
+    if not (core.IS_MAC or core.IS_LINUX):
+        return False, "Building the iOS 6 image needs macOS or Linux."
     return True, ""
 
 
@@ -100,6 +103,19 @@ def _attach(dmg, mnt, owners, log):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise StepError("Could not open the firmware image.\n" + r.stderr[-300:])
+
+
+def _unpack(dmg, dest, sidecar, log, cancel):
+    """Linux: unpack a firmware dmg as the current user. The owners macOS would show go to the sidecar JSON."""
+    if os.path.isfile(dest + ".done"):
+        return
+    shutil.rmtree(dest, ignore_errors=True)
+    log("Unpacking " + os.path.basename(dmg) + " ...")
+    cmd = [sys.executable, os.path.join(R, "tools", "hfsx.py"), "extract", dmg, dest] + ([sidecar] if sidecar else [])
+    p = Proc(cmd, env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=3600) != 0:
+        raise StepError("Could not unpack the firmware image.\n" + "\n".join(p.lines[-4:]))
+    open(dest + ".done", "w").close()
 
 
 def _detach(mnt):
@@ -172,9 +188,14 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None):
     if not os.path.exists(STOCK_DMG):
         _extract_stock_rootfs(ipsw6, log)
     kc_stock = _ios10_parts(ipsw10, log)
+    stock_owners = os.path.join(WORK, "ios6_owners.json")
     try:
-        _attach(STOCK_DMG, MNT6, True, log)
-        _attach(IOS10_DMG, MNT10, False, log)
+        if not PURE:
+            _attach(STOCK_DMG, MNT6, True, log)
+            _attach(IOS10_DMG, MNT10, False, log)
+        else:
+            _unpack(STOCK_DMG, MNT6, stock_owners, log, cancel)
+            _unpack(IOS10_DMG, MNT10, None, log, cancel)
         step("Packaging the Skeuse system")
         owners = os.path.join(WORK, "owners.json")
         p = Proc([sys.executable, os.path.join(R, "tools", "overlay.py"), "apply", "--overlay", files["overlay"], "--ios6", MNT6,
@@ -182,12 +203,21 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None):
         if p.wait(timeout=3600) != 0:
             raise StepError("Applying the Skeuse files failed.\n" + "\n".join(p.lines[-4:]))
         p = Proc([sys.executable, os.path.join(R, "tools", "build_flash_image.py"), "--no-jb", "--staging", STAGE, "--owners", owners,
-                  "--stock-mount", MNT6], cwd=R, env=env(), on_line=log, cancel=cancel)
+                  "--stock-mount", MNT6] + (["--stock-owners", stock_owners] if PURE else []),
+                 cwd=R, env=env(), on_line=log, cancel=cancel)
         if p.wait(timeout=3600) != 0:
             raise StepError("Packaging the system files failed.\n" + "\n".join(p.lines[-4:]))
     finally:
-        _detach(MNT6)
-        _detach(MNT10)
+        if not PURE:
+            _detach(MNT6)
+            _detach(MNT10)
+        else:
+            for d in (MNT6, MNT10):
+                shutil.rmtree(d, ignore_errors=True)
+                try:
+                    os.remove(d + ".done")
+                except OSError:
+                    pass
     shutil.rmtree(STAGE, ignore_errors=True)
     step("Packaging the kernel (AMFI + camera + sign-in fix)")
     _kernel_im4p(files, kc_stock, log, cancel)
