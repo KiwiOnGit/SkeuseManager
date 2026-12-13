@@ -1,0 +1,780 @@
+# Skeuse Manager - the window. Standard-library Tk so it runs everywhere with no installs.
+import datetime
+import os
+import sys
+import queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, ttk
+
+from . import core, restore, stages, updater
+
+APP_NAME = "Skeuse Manager"
+BG, CARD, SIDE = "#f4f5f8", "#ffffff", "#1d2029"
+INK, MUTED, LINE = "#1c2030", "#6b7184", "#e3e6ee"
+ACCENT, OK, WARN = "#3d7cf5", "#27ae60", "#e5484d"
+SIDE_INK, SIDE_MUTED = "#f2f4fa", "#8b92a8"
+
+
+def _font(size, weight="normal"):
+    return ("Helvetica Neue" if core.IS_MAC else "DejaVu Sans", size, weight)
+
+
+class Dialog(tk.Toplevel):
+    """Modal card used for every question the app asks."""
+
+    def __init__(self, app, title, width=460):
+        super().__init__(app, bg=CARD)
+        self.app = app
+        self.title(title)
+        self.resizable(False, False)
+        self.transient(app)
+        self.result = None
+        self.protocol("WM_DELETE_WINDOW", lambda: None)
+        self.body = tk.Frame(self, bg=CARD, padx=28, pady=24)
+        self.body.pack(fill="both", expand=True)
+        tk.Label(self.body, text=title, font=_font(17, "bold"), bg=CARD, fg=INK, anchor="w", justify="left",
+                 wraplength=width - 60).pack(fill="x")
+        self.width = width
+
+    def text(self, t):
+        tk.Label(self.body, text=t, font=_font(12), bg=CARD, fg=MUTED, anchor="w", justify="left",
+                 wraplength=self.width - 60).pack(fill="x", pady=(10, 0))
+
+    def buttons(self, items):
+        row = tk.Frame(self.body, bg=CARD)
+        row.pack(fill="x", pady=(22, 0))
+        for i, (label, value, primary) in enumerate(reversed(items)):
+            b = ttk.Button(row, text=label, style="Accent.TButton" if primary else "Quiet.TButton",
+                           command=lambda v=value: self.done(v))
+            b.pack(side="right", padx=(8, 0))
+
+    def done(self, v):
+        self.result = v
+        self.grab_release()
+        self.destroy()
+
+    def show(self):
+        self.update_idletasks()
+        x = self.app.winfo_rootx() + (self.app.winfo_width() - self.winfo_reqwidth()) // 2
+        y = self.app.winfo_rooty() + max(40, (self.app.winfo_height() - self.winfo_reqheight()) // 3)
+        self.geometry(f"+{x}+{y}")
+        self.wait_visibility()
+        self.grab_set()
+        self.focus_set()
+        self.wait_window(self)
+        return self.result
+
+
+class DfuWizard(Dialog):
+    """The user's DFU timing: hold Top 3 s, Top+Home 10 s, release Top and keep Home 10 s."""
+    PHASES = [(3, "Hold the TOP (power) button", "Keep holding it."),
+              (10, "Keep holding TOP and also press and hold HOME", "Hold both buttons together."),
+              (10, "Let go of TOP, keep holding HOME", "Keep holding the Home button.")]
+
+    def __init__(self, app):
+        super().__init__(app, "Put your iPhone into DFU mode", 500)
+        self.text("1. Connect the iPhone SE to this computer with its USB cable.\n"
+                  "2. Turn the phone completely off.\n"
+                  "3. Find the TOP button (power) and the round HOME button.\n\n"
+                  "Press Start, then follow the countdown.")
+        self.cv = tk.Canvas(self.body, width=180, height=180, bg=CARD, highlightthickness=0)
+        self.num = self.phase = self.hint = None
+        self.btns = None
+        self._buttons_start()
+        self.running = False
+        self.alive = True
+
+    def _buttons_start(self):
+        row = tk.Frame(self.body, bg=CARD)
+        row.pack(fill="x", pady=(22, 0))
+        self.row = row
+        ttk.Button(row, text="Start", style="Accent.TButton", command=self.start).pack(side="right")
+        ttk.Button(row, text="Cancel", style="Quiet.TButton", command=lambda: self.done("cancel")).pack(side="right", padx=8)
+
+    def start(self):
+        for w in self.body.winfo_children()[1:]:
+            w.destroy()
+        self.phase = tk.Label(self.body, text="", font=_font(15, "bold"), bg=CARD, fg=INK, wraplength=440, justify="center")
+        self.phase.pack(pady=(14, 0))
+        self.cv = tk.Canvas(self.body, width=180, height=180, bg=CARD, highlightthickness=0)
+        self.cv.pack(pady=6)
+        self.hint = tk.Label(self.body, text="", font=_font(12), bg=CARD, fg=MUTED)
+        self.hint.pack()
+        row = tk.Frame(self.body, bg=CARD)
+        row.pack(pady=(14, 0))
+        ttk.Button(row, text="Start over", style="Quiet.TButton", command=lambda: (setattr(self, "alive", False), self.done("again"))).pack(side="left", padx=6)
+        ttk.Button(row, text="Cancel", style="Quiet.TButton", command=self._cancel).pack(side="left", padx=6)
+        self.running = True
+        self.i, self.left = 0, self.PHASES[0][0]
+        self._tick()
+
+    def _cancel(self):
+        self.alive = False
+        self.done("cancel")
+
+    def _draw(self, frac, label):
+        c = self.cv
+        c.delete("all")
+        c.create_oval(10, 10, 170, 170, outline=LINE, width=10)
+        c.create_arc(10, 10, 170, 170, start=90, extent=-359.9 * frac, style="arc", outline=ACCENT, width=10)
+        c.create_text(90, 90, text=label, font=_font(44, "bold"), fill=INK)
+
+    def _tick(self):
+        if not self.alive:
+            return
+        total, title, hint = self.PHASES[self.i]
+        self.phase.config(text=f"{self.i + 1}.  {title}")
+        self.hint.config(text=hint)
+        self._draw(1 - self.left / total, str(self.left))
+        if self.left > 0:
+            self.left -= 1
+            self.after(1000, self._tick)
+            return
+        if self.i + 1 < len(self.PHASES):
+            self.i += 1
+            self.left = self.PHASES[self.i][0]
+            self.after(0, self._tick)
+            return
+        self.phase.config(text="Release the Home button")
+        self.hint.config(text="Checking for the phone...")
+        self._draw(1, "✓")
+        self.after(500, lambda: self._check(0))
+
+    def _check(self, n):
+        if not self.alive:
+            return
+        if core.device_mode() in ("dfu", "pwned-dfu"):
+            self.alive = False
+            self.done("ok")
+        elif n < 10:
+            self.after(1000, lambda: self._check(n + 1))
+        else:
+            self.alive = False
+            for w in self.body.winfo_children()[1:]:
+                w.destroy()
+            tk.Label(self.body, text="The phone did not enter DFU mode. This is common on the first try: if you see the Apple logo, "
+                     "the Top button was held too long; if you see 'Connect to iTunes', it went into Recovery instead.",
+                     font=_font(12), bg=CARD, fg=MUTED, wraplength=440, justify="left").pack(pady=10)
+            row = tk.Frame(self.body, bg=CARD)
+            row.pack(fill="x")
+            ttk.Button(row, text="Try again", style="Accent.TButton", command=lambda: self.done("again")).pack(side="right")
+            ttk.Button(row, text="Cancel", style="Quiet.TButton", command=lambda: self.done("cancel")).pack(side="right", padx=8)
+
+
+class App(tk.Tk):
+    def __init__(self, state):
+        super().__init__()
+        self.state = state
+        self.title(APP_NAME)
+        self.geometry("1000x780")
+        self.minsize(900, 700)
+        self.configure(bg=BG)
+        try:
+            self._icon = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", "icon.png"))
+            self._logo = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", "icon_small.png"))
+            self.iconphoto(True, self._icon)
+        except tk.TclError:
+            self._logo = None
+        self.q = queue.Queue()
+        self.pipe = None
+        self.logf = None
+        self.begin_run("app")
+        self._style()
+        self._build()
+        self.after(40, self._pump)
+        self.update_info = None
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self._welcome()
+        self._build_picker()
+        self._build_settings()
+        self.after(1500, self._auto_update)
+        if os.environ.get("SKEUSE_AUTOSTART") and self.state.get("installed") is None:
+            self._choose_ios("6")
+            self.after(800, self._start)
+
+    # ------------------------------------------------------------ look
+    def _style(self):
+        s = ttk.Style(self)
+        s.theme_use("clam")
+        s.configure("Accent.TButton", background=ACCENT, foreground="white", borderwidth=0, focusthickness=0,
+                    padding=(18, 9), font=_font(12, "bold"))
+        s.map("Accent.TButton", background=[("active", "#2f6be0"), ("disabled", "#b9c6e6")])
+        s.configure("Quiet.TButton", background="#e9ecf4", foreground=INK, borderwidth=0, focusthickness=0,
+                    padding=(16, 9), font=_font(12))
+        s.map("Quiet.TButton", background=[("active", "#dce1ee")])
+        s.configure("Bar.Horizontal.TProgressbar", troughcolor=LINE, background=ACCENT, borderwidth=0, thickness=10,
+                    lightcolor=ACCENT, darkcolor=ACCENT)
+
+    def _build(self):
+        side = tk.Frame(self, bg=SIDE, width=310)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        if self._logo:
+            tk.Label(side, image=self._logo, bg=SIDE).pack(anchor="w", padx=28, pady=(28, 0))
+        tk.Label(side, text="Skeuse Manager", font=_font(20, "bold"), bg=SIDE, fg=SIDE_INK, anchor="w").pack(fill="x", padx=28, pady=(10, 0))
+        self.steps_cv = tk.Canvas(side, bg=SIDE, highlightthickness=0, width=310)
+        self.steps_cv.pack(fill="both", expand=True, pady=(26, 10))
+        self.cur = -1
+        self.skipped = set()
+        self._draw_steps()
+
+        main = tk.Frame(self, bg=BG)
+        main.pack(side="left", fill="both", expand=True)
+        foot = tk.Frame(main, bg=BG)
+        foot.pack(side="bottom", fill="x")
+        self.step_lbl = tk.Label(main, text="", font=_font(11, "bold"), bg=BG, fg=ACCENT, anchor="w")
+        self.step_lbl.pack(fill="x", padx=36, pady=(30, 0))
+        self.title_lbl = tk.Label(main, text="", font=_font(25, "bold"), bg=BG, fg=INK, anchor="w", justify="left", wraplength=540)
+        self.title_lbl.pack(fill="x", padx=36)
+        self.sub_lbl = tk.Label(main, text="", font=_font(13), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=540)
+        self.sub_lbl.pack(fill="x", padx=36, pady=(4, 0))
+
+        self.card = tk.Frame(main, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        self.card.pack_forget()
+        self.subs_frame = tk.Frame(self.card, bg=CARD)
+        self.subs_frame.pack(fill="x", padx=22, pady=(18, 4))
+        self.bar = ttk.Progressbar(self.card, style="Bar.Horizontal.TProgressbar", mode="determinate", maximum=100)
+        self.bar.pack(fill="x", padx=22, pady=(10, 4))
+        self.bar_lbl = tk.Label(self.card, text="", font=_font(11), bg=CARD, fg=MUTED, anchor="w")
+        self.bar_lbl.pack(fill="x", padx=22, pady=(0, 18))
+
+        self.action = tk.Frame(main, bg=BG)
+        self.action.pack(fill="x", padx=36)
+        self.btn_main = ttk.Button(self.action, text="Start", style="Accent.TButton", command=self._start)
+        self.btn_stop = ttk.Button(self.action, text="Stop", style="Quiet.TButton", command=self._stop)
+        self.det_btn = tk.Label(foot, text="Show details ▸", font=_font(11), bg=BG, fg=MUTED, cursor="hand2", anchor="w")
+        self.det_btn.pack(fill="x", padx=36, pady=(14, 4))
+        self.det_btn.bind("<Button-1>", lambda e: self._toggle_details())
+        self.details = tk.Text(foot, height=7, font=("Menlo" if core.IS_MAC else "DejaVu Sans Mono", 10), bg="#14161d",
+                               fg="#cdd3e4", relief="flat", padx=10, pady=8, state="disabled", wrap="word",
+                               cursor="arrow", insertwidth=0, takefocus=0)
+        self.details_open = False
+        self.sub_items = []
+        self.sub_state = {}
+
+    def _draw_steps(self):
+        c = self.steps_cv
+        c.delete("all")
+        y = 8
+        for i, (_, title, desc) in enumerate(stages.STEPS):
+            done, active = i < self.cur, i == self.cur
+            if stages.STEPS[i][0] in self.skipped:
+                c.create_oval(28, y, 56, y + 28, outline="#3a4054", width=2)
+                c.create_text(42, y + 14, text="–", fill=SIDE_MUTED, font=_font(12, "bold"))
+                c.create_text(70, y + 8, text=title, anchor="w", fill="#5b6177", font=_font(13))
+                c.create_text(70, y + 27, text="Skipped", anchor="w", fill="#5b6177", font=_font(10))
+                if i < len(stages.STEPS) - 1:
+                    c.create_line(42, y + 32, 42, y + 56, fill="#3a4054", width=2)
+                y += 64
+                continue
+            col = OK if done else ACCENT if active else "#3a4054"
+            c.create_oval(28, y, 56, y + 28, fill=col if (done or active) else SIDE, outline=col, width=2)
+            c.create_text(42, y + 14, text="✓" if done else str(i + 1), fill="white" if (done or active) else SIDE_MUTED, font=_font(12, "bold"))
+            c.create_text(70, y + 8, text=title, anchor="w", fill=SIDE_INK if (done or active) else SIDE_MUTED, font=_font(13, "bold" if active else "normal"))
+            c.create_text(70, y + 27, text=desc, anchor="w", fill=SIDE_MUTED, font=_font(10))
+            if i < len(stages.STEPS) - 1:
+                c.create_line(42, y + 32, 42, y + 56, fill=OK if done else "#3a4054", width=2)
+            y += 64
+
+
+    # ------------------------------------------------------------ iOS version picker, settings, updates
+    def _full_page(self):
+        f = tk.Frame(self, bg=BG)
+        f.place(x=0, y=0, relwidth=1, relheight=1)
+        return f
+
+    def _top_bar(self, page, right_text, right_cmd):
+        bar = tk.Frame(page, bg=BG)
+        bar.pack(fill="x", padx=40, pady=(26, 0))
+        if self._logo:
+            tk.Label(bar, image=self._logo, bg=BG).pack(side="left")
+        tk.Label(bar, text=APP_NAME, font=_font(18, "bold"), bg=BG, fg=INK).pack(side="left", padx=12)
+        ttk.Button(bar, text=right_text, style="Quiet.TButton", command=right_cmd).pack(side="right")
+        return bar
+
+    def _build_picker(self):
+        pg = self.picker = self._full_page()
+        self._top_bar(pg, "Settings", self._show_settings)
+        self.banner = tk.Frame(pg, bg="#e8f0fe", padx=16, pady=10)
+        self.banner_lbl = tk.Label(self.banner, text="", font=_font(12), bg="#e8f0fe", fg=INK, anchor="w")
+        self.banner_lbl.pack(side="left")
+        self.banner_btn = ttk.Button(self.banner, text="Update now", style="Accent.TButton", command=self._install_update)
+        self.banner_btn.pack(side="right")
+        tk.Label(pg, text="Which iOS version would you like?", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(36, 0))
+        tk.Label(pg, text="Pick the version to put on your iPhone SE, or to start one you installed before.",
+                 font=_font(13), bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=40, pady=(4, 22))
+        row = tk.Frame(pg, bg=BG)
+        row.pack(fill="x", padx=40)
+        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2")
+        card.pack(side="left", anchor="n")
+        self._ios6_img = None
+        try:
+            im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", "ios6.png"))
+            self._ios6_img = im.zoom(2).subsample(3)
+            tk.Label(card, image=self._ios6_img, bg=CARD).pack(side="left")
+        except tk.TclError:
+            pass
+        txt = tk.Frame(card, bg=CARD)
+        txt.pack(side="left", padx=(26, 10), anchor="n", pady=(40, 0))
+        tk.Label(txt, text="iOS 6.1.4", font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
+        tk.Label(txt, text="iPhone SE (1st generation)", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        tk.Label(txt, text="The classic look, on today's hardware.", font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left",
+                 wraplength=200).pack(fill="x", pady=(10, 0))
+        ttk.Button(txt, text="Select", style="Accent.TButton", command=lambda: self._choose_ios("6")).pack(anchor="w", pady=(18, 0))
+        for w in (card,) + tuple(card.winfo_children()):
+            if not isinstance(w, ttk.Button):
+                w.bind("<Button-1>", lambda e: self._choose_ios("6"))
+        tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
+                 justify="left").pack(side="left", padx=30, anchor="n", pady=40)
+
+    def _choose_ios(self, ver):
+        self.state.set("ios", ver)
+        self.picker.place_forget()
+
+    def _show_picker(self):
+        self.picker.place(x=0, y=0, relwidth=1, relheight=1)
+        self.picker.lift()
+
+    def _build_settings(self):
+        pg = self.settings = self._full_page()
+        self._top_bar(pg, "Done", lambda: self.settings.place_forget())
+        tk.Label(pg, text="Settings", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(30, 10))
+
+        def section(title):
+            box = tk.Frame(pg, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=16)
+            box.pack(fill="x", padx=40, pady=(0, 14))
+            tk.Label(box, text=title, font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x", pady=(0, 6))
+            return box
+
+        def check(box, key, text, default):
+            v = tk.BooleanVar(value=bool(self.state.get(key, default)))
+            tk.Checkbutton(box, text=text, variable=v, bg=CARD, fg=INK, activebackground=CARD, anchor="w", font=_font(12),
+                           command=lambda: self.state.set(key, v.get())).pack(fill="x")
+            return v
+
+        u = section("Updates")
+        tk.Label(u, text=f"Skeuse Manager {updater.VERSION}", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        check(u, "auto_update", "Check for updates when Skeuse Manager starts", True)
+        check(u, "auto_install", "Install updates automatically", True)
+        r = tk.Frame(u, bg=CARD)
+        r.pack(fill="x", pady=(8, 0))
+        ttk.Button(r, text="Check now", style="Quiet.TButton", command=self._check_now).pack(side="left")
+        self.upd_lbl = tk.Label(r, text="", font=_font(12), bg=CARD, fg=MUTED)
+        self.upd_lbl.pack(side="left", padx=12)
+
+        a = section("Apps")
+        self.veteris_default = check(a, "veteris", "Install Veteris (an App Store workaround) during setup", True)
+
+        f = section("Files")
+        tk.Label(f, text=core.DATA, font=_font(11), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        r = tk.Frame(f, bg=CARD)
+        r.pack(fill="x", pady=(8, 0))
+        ttk.Button(r, text="Open data folder", style="Quiet.TButton", command=lambda: self._open(core.DATA)).pack(side="left")
+        ttk.Button(r, text="Open logs", style="Quiet.TButton", command=lambda: self._open(core.LOG_DIR)).pack(side="left", padx=10)
+        self.settings.place_forget()
+
+    def _open(self, path):
+        import subprocess
+        os.makedirs(path, exist_ok=True)
+        subprocess.Popen(["open" if core.IS_MAC else "xdg-open", path])
+
+    def _show_settings(self):
+        self.settings.place(x=0, y=0, relwidth=1, relheight=1)
+        self.settings.lift()
+
+    def _busy(self):
+        return bool(self.pipe and self.pipe.is_alive())
+
+    def _auto_update(self):
+        if not self.state.get("auto_update", True):
+            return
+        threading.Thread(target=lambda: self._post(self._update_found, updater.check(), False), daemon=True).start()
+
+    def _check_now(self):
+        self.upd_lbl.config(text="Checking...")
+        threading.Thread(target=lambda: self._post(self._update_found, updater.check(), True), daemon=True).start()
+
+    def _update_found(self, info, manual):
+        self.update_info = info
+        if not info:
+            if manual:
+                self.upd_lbl.config(text="You have the latest version.")
+            return
+        self.upd_lbl.config(text=f"Version {info['version']} is available.")
+        self.banner_lbl.config(text=f"Skeuse Manager {info['version']} is available.")
+        self.banner.pack(fill="x", padx=40, pady=(16, 0), after=self.picker.winfo_children()[0])
+        dev = os.path.isdir(os.path.join(core.APP_DIR, ".git"))
+        if self.state.get("auto_install", True) and not manual and not dev and not self._busy():
+            self._install_update()
+
+    def _install_update(self):
+        info = self.update_info
+        if not info or self._busy():
+            return
+        self.banner_lbl.config(text=f"Updating to {info['version']}...")
+        self.banner_btn.config(state="disabled")
+
+        def work():
+            try:
+                updater.apply(info)
+            except Exception as e:
+                self._post(lambda: (self.banner_lbl.config(text="The update failed: " + str(e)), self.banner_btn.config(state="normal")))
+                return
+            self._post(self._restart_app)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _restart_app(self):
+        if self.logf:
+            self.logf.close()
+        updater.restart()
+
+    # ------------------------------------------------------------ run control
+    def _welcome(self):
+        for nm in ("btn_chk", "btn_boot", "btn_over", "bootbox", "btn_ver"):
+            w = getattr(self, nm, None)
+            if w is not None:
+                w.destroy()
+                setattr(self, nm, None)
+        resume = int(self.state.get("step", 0) or 0)
+        self.title_lbl.config(text="Put iOS 6 on your iPhone SE")
+        self.sub_lbl.config(text="Before you start:\n"
+                                 "•  Have your iPhone SE (1st generation) and a good USB cable.\n"
+                                 "•  Free about 15 GB on this computer and stay online.\n"
+                                 "•  Everything on the phone is erased. Back it up first.\n"
+                                 "•  Have an Apple ID ready: you sign in to iCloud on the phone for iMessage and FaceTime.\n"
+                                 "•  Allow about an hour, and keep the phone plugged in.\n"
+                                 "•  Skeuse starts through this computer after every restart: use “Boot my phone” here.")
+        self.step_lbl.config(text="WELCOME")
+        if not (core.IS_MAC or core.IS_LINUX):
+            self.sub_lbl.config(text="Skeuse Manager runs on macOS and Linux.")
+            return
+        self.start_at = resume if 0 < resume < len(stages.STEPS) else 0
+        self.btn_main.config(text="Resume" if self.start_at else "Start")
+        self.action.pack_configure(pady=(14, 0))
+        if getattr(self, "chk_veteris", None):
+            self.chk_veteris.destroy()
+            self.chk_veteris = None
+        if not self.state.get("installed"):
+            self.veteris_var = tk.BooleanVar(value=bool(self.state.get("veteris", True)))
+            self.state.set("veteris", self.veteris_var.get())
+            self.chk_veteris = tk.Checkbutton(self.action.master, text="Also install Veteris (App Store workaround)", variable=self.veteris_var, bg=BG, fg=INK,
+                                              activebackground=BG, anchor="w", font=_font(11),
+                                              command=lambda: self.state.set("veteris", self.veteris_var.get()))
+            self.chk_veteris.pack(fill="x", padx=36, pady=(10, 0), before=self.action)
+        self.btn_main.pack(side="left")
+        if self.state.get("installed") or restore.boot_files_ready():
+            self.bootbox = tk.Frame(self.action.master, bg=CARD, padx=20, pady=14, highlightbackground=LINE, highlightthickness=1)
+            self.bootbox.pack(fill="x", padx=36, pady=(18, 0))
+            tk.Label(self.bootbox, text="Boot my phone", font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
+            tk.Label(self.bootbox, text="Skeuse starts through this computer every time the phone is powered off or restarts. "
+                     "Plug the phone in and press the button; the saved files from the install are used, nothing is erased.",
+                     font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=540).pack(fill="x", pady=(6, 10))
+            self.btn_boot = ttk.Button(self.bootbox, text="Boot my phone", style="Accent.TButton", command=self._boot_only)
+            self.btn_boot.pack(anchor="w")
+        self.btn_ver = ttk.Button(self.action, text="‹ iOS versions", style="Quiet.TButton", command=self._show_picker)
+        self.btn_ver.pack(side="left", padx=(10, 0))
+        self.btn_chk = ttk.Button(self.action, text="Check phone key", style="Quiet.TButton", command=self._check_key)
+        self.btn_chk.pack(side="left", padx=10)
+        if self.start_at:
+            self.sub_lbl.config(text=self.sub_lbl.cget("text") + f"\n\nLast time you stopped at “{stages.STEPS[self.start_at][1]}”.")
+            self.btn_over = ttk.Button(self.action, text="Start over", style="Quiet.TButton", command=self._start_over)
+            self.btn_over.pack(side="left", padx=10)
+
+    def _start_over(self):
+        if not self._dialog("Start over", "Begin again from the first step?", [("Cancel", False, False), ("Start over", True, True)]):
+            return
+        for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
+            self.state.set(k, 0 if k == "step" else False)
+        self.start_at = 0
+        self.btn_main.config(text="Start")
+        self.flog("start over")
+        self._welcome()
+
+    def _start(self):
+        if getattr(self, "btn_ver", None):
+            self.btn_ver.pack_forget()
+        if getattr(self, "chk_veteris", None):
+            self.chk_veteris.pack_forget()
+        self.btn_main.pack_forget()
+        if getattr(self, "btn_over", None):
+            self.btn_over.pack_forget()
+        self.card.pack(fill="x", padx=36, pady=22, before=self.action)
+        self.btn_stop.pack(side="left")
+        self.pipe = stages.Pipeline(self, self.state, self.start_at)
+        self.pipe.start()
+
+    def _check_key(self):
+        """Read-only: dump the phone's activation files and report whether the device key is there."""
+        if not self._dialog("Check the phone", "The phone must be activated and at the Home screen on iOS 15.8.8. "
+                            "A temporary tool starts on it and only reads files; nothing is erased.", [("Cancel", False, False), ("Check", True, True)]):
+            return
+        self.btn_main.pack_forget()
+        self.btn_chk.pack_forget()
+        if getattr(self, "bootbox", None):
+            self.bootbox.pack_forget()
+        self.btn_ver.pack_forget()
+        self.card.pack(fill="x", padx=36, pady=22, before=self.action)
+        self.btn_stop.pack(side="left")
+        self.step_lbl.config(text="CHECK")
+        self.pipe = stages.CheckKey(self, self.state)
+        self.pipe.start()
+
+    def _boot_only(self):
+        self.btn_ver.pack_forget()
+        self.btn_main.pack_forget()
+        self.bootbox.pack_forget()
+        self.card.pack(fill="x", padx=36, pady=22, before=self.action)
+        self.btn_stop.pack(side="left")
+        self.step_lbl.config(text="BOOT MY PHONE")
+        self.pipe = stages.BootOnly(self, self.state)
+        self.pipe.start()
+
+    def _stop(self):
+        if self.pipe and self.pipe.is_alive():
+            self.pipe.cancel.set()
+            self.btn_stop.config(state="disabled", text="Stopping...")
+
+    def _close(self):
+        if self.pipe and self.pipe.is_alive():
+            self.pipe.cancel.set()
+        self.destroy()
+
+    def _toggle_details(self):
+        if self.details_open:
+            self.details_open = False
+            self.details.pack_forget()
+            self.det_btn.config(text="Show details ▸")
+        else:
+            self.details_open = True
+            self.details.pack(fill="x", padx=36, pady=(0, 24))
+            self.det_btn.config(text="Hide details ▾")
+
+    # ------------------------------------------------------------ thread bridge
+    def _pump(self):
+        try:
+            while True:
+                fn, args, reply = self.q.get_nowait()
+                r = fn(*args)
+                if reply is not None:
+                    reply.put(r)
+        except queue.Empty:
+            pass
+        self.after(40, self._pump)
+
+    def _post(self, fn, *args):
+        self.q.put((fn, args, None))
+
+    def _ask(self, fn, *args):
+        reply = queue.Queue()
+        self.q.put((fn, args, reply))
+        while True:
+            try:
+                return reply.get(timeout=0.3)
+            except queue.Empty:
+                if self.pipe and self.pipe.cancel.is_set():
+                    raise core.Cancelled()
+
+    # ------------------------------------------------------------ ui API (called from the worker)
+    def begin_run(self, kind):
+        """One log file per run: data/logs/<kind>-<timestamp>.log."""
+        if self.logf:
+            self.logf.close()
+        self.log_path = os.path.join(core.LOG_DIR, datetime.datetime.now().strftime(kind + "-%Y%m%d-%H%M%S.log"))
+        self.logf = open(self.log_path, "a", buffering=1)
+        self.flog(f"Skeuse Manager log ({kind}); {sys.platform}, Python {sys.version.split()[0]}")
+
+    def flog(self, s):
+        """File only (events); log() also shows in the details panel."""
+        try:
+            self.logf.write(datetime.datetime.now().strftime("%H:%M:%S ") + s + "\n")
+        except (ValueError, AttributeError):
+            pass
+
+    def log(self, s):
+        self.flog(s)
+        self._post(self._log, s)
+
+    def _log(self, s):
+        self.details.config(state="normal")
+        self.details.insert("end", s + "\n")
+        self.details.see("end")
+        self.details.config(state="disabled")
+
+    def set_skipped(self, keys):
+        def f():
+            self.skipped = set(keys)
+            self._draw_steps()
+        self._post(f)
+
+    def pick_activation(self, options):
+        return self._ask(self._activation_dialog, options)
+
+    def _activation_dialog(self, options):
+        d = Dialog(self, "How should the phone be activated?", 720)
+        row = tk.Frame(d.body, bg=CARD)
+        row.pack(fill="x", pady=(14, 0))
+        for i, (name, value, text) in enumerate(options):
+            off = value == "activation"
+            bg, fg = ("#eceded", "#a3a6ad") if off else ("#f4f5f8", INK)
+            card = tk.Frame(row, bg=bg, padx=16, pady=14, highlightbackground=LINE, highlightthickness=1)
+            card.pack(side="left", fill="both", expand=True, padx=(0, 10 if i == 0 else 0))
+            tk.Label(card, text=name + ("  (coming soon)" if off else ""), font=_font(14, "bold"), bg=bg, fg=fg,
+                     anchor="w").pack(fill="x")
+            tk.Label(card, text=text, font=_font(11), bg=bg, fg="#a3a6ad" if off else MUTED, anchor="w", justify="left", wraplength=290).pack(fill="x", pady=(8, 12))
+            b = ttk.Button(card, text="Coming soon" if off else f"Use {name.lower()}", style="Accent.TButton" if i == 1 else "Quiet.TButton",
+                           command=lambda v=value: d.done(v))
+            if off:
+                b.state(["disabled"])
+            b.pack(anchor="w")
+        return d.show()
+
+    def set_step(self, i):
+        self.flog(f"== step {i + 1}: {stages.STEPS[i][1] if i < len(stages.STEPS) else 'done'}")
+        self._post(self._set_step, i)
+
+    def _set_step(self, i):
+        self.cur = i
+        self._draw_steps()
+        n = len(stages.STEPS)
+        self.step_lbl.config(text=f"STEP {i + 1} OF {n}" if i < n else "DONE")
+
+    def headline(self, title, sub=""):
+        self.flog(f"-- {title}: {sub}")
+        self._post(lambda: (self.title_lbl.config(text=title), self.sub_lbl.config(text=sub)))
+
+    def set_subs(self, items, active):
+        if active:
+            self.flog(f"   > {active}")
+        self._post(self._set_subs, items, active)
+
+    def _set_subs(self, items, active):
+        if items is not None:
+            for w in self.subs_frame.winfo_children():
+                w.destroy()
+            self.sub_items = [k for k, _ in items]
+            self.sub_labels = {}
+            for k, name in items:
+                l = tk.Label(self.subs_frame, text="", font=_font(13), bg=CARD, anchor="w")
+                l.pack(fill="x", pady=2)
+                self.sub_labels[k] = (l, name)
+        if active is None and items is not None:
+            active = "__none__"
+        for idx, k in enumerate(self.sub_items):
+            lbl, name = self.sub_labels[k]
+            if active == "done" or (active in self.sub_items and idx < self.sub_items.index(active)):
+                lbl.config(text=f"✓   {name}", fg=OK)
+            elif k == active:
+                lbl.config(text=f"●   {name}", fg=ACCENT, font=_font(13, "bold"))
+            else:
+                lbl.config(text=f"○   {name}", fg=MUTED, font=_font(13))
+
+    def set_progress(self, pct, text):
+        self._post(self._set_progress, pct, text)
+
+    def _set_progress(self, pct, text):
+        self.bar_lbl.config(text=text)
+        if pct is None:
+            self.bar.config(mode="indeterminate")
+            self.bar.start(14)
+        else:
+            self.bar.stop()
+            self.bar.config(mode="determinate", value=pct)
+
+    def say(self, title, text):
+        self.flog(f"[dialog] {title}: {text}")
+        self._ask(self._dialog, title, text, [("OK", True, True)])
+
+    def confirm(self, title, text, ok="Continue", cancel_label="Cancel"):
+        r = bool(self._ask(self._dialog, title, text, [(cancel_label, False, False), (ok, True, True)]))
+        self.flog(f"[dialog] {title}: {text} -> {ok if r else cancel_label}")
+        return r
+
+    def choice(self, title, text, options):
+        items = [(l, v, i == 0) for i, (l, v) in enumerate(options)]
+        return self._ask(self._dialog, title, text, items)
+
+    def _dialog(self, title, text, buttons):
+        d = Dialog(self, title)
+        d.text(text)
+        d.buttons(buttons)
+        return d.show()
+
+    def pick_file(self, title, text):
+        if not self._ask(self._dialog, title, text, [("Cancel", False, False), ("Choose file…", True, True)]):
+            return None
+        return self._ask(lambda: filedialog.askopenfilename(title=title, filetypes=[("IPSW", "*.ipsw"), ("All", "*")]) or None)
+
+    def dfu_wizard(self):
+        while True:
+            r = self._ask(lambda: DfuWizard(self).show())
+            if r == "ok":
+                return
+            if r == "cancel":
+                raise core.Cancelled()
+
+    def ask_password(self):
+        return self._ask(self._password_dialog)
+
+    def _password_dialog(self):
+        d = Dialog(self, "Protect your phone's SSH", 500)
+        d.text("SSH lets a computer log in to your phone over USB or Wi-Fi. Skeuse ships with it on and a well-known password, "
+               "so please pick your own.\n\nNot sure what SSH is? You don't need it. Choose “Turn SSH off”.")
+        v1, v2 = tk.StringVar(), tk.StringVar()
+        err = tk.Label(d.body, text="", font=_font(11), bg=CARD, fg=WARN, anchor="w")
+        for lab, var in (("New password", v1), ("Type it again", v2)):
+            tk.Label(d.body, text=lab, font=_font(11), bg=CARD, fg=MUTED, anchor="w").pack(fill="x", pady=(12, 2))
+            tk.Entry(d.body, textvariable=var, show="•", font=_font(13), relief="solid", bd=1).pack(fill="x", ipady=5)
+        err.pack(fill="x", pady=(6, 0))
+
+        def ok():
+            a, b = v1.get(), v2.get()
+            if len(a) < 6 or " " in a:
+                err.config(text="Use at least 6 characters, with no spaces.")
+            elif a != b:
+                err.config(text="The two passwords don't match.")
+            else:
+                d.done(a)
+        row = tk.Frame(d.body, bg=CARD)
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Button(row, text="Set password", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(row, text="Turn SSH off", style="Quiet.TButton", command=lambda: d.done(None)).pack(side="right", padx=8)
+        return d.show()
+
+    def finished(self):
+        def f():
+            self.title_lbl.config(text="Skeuse is installed")
+            self.sub_lbl.config(text="Finish the setup screens on the phone and enjoy iOS 6.\n\n"
+                                     "Skeuse boots through your computer. After the phone is powered off or restarted, open this "
+                                     "app and choose “Boot my phone”.")
+            self.step_lbl.config(text="DONE")
+            self.bar.stop()
+            self.bar.config(mode="determinate", value=100)
+            self.bar_lbl.config(text="")
+            self.btn_stop.pack_forget()
+            ttk.Button(self.action, text="Close", style="Accent.TButton", command=self.destroy).pack(side="left")
+        self._post(f)
+
+    def finished_check(self):
+        def f():
+            self.bar.stop()
+            self.btn_stop.pack_forget()
+            self.card.pack_forget()
+            self._welcome()
+        self._post(f)
+
+    def stopped(self):
+        def f():
+            self.bar.stop()
+            self.btn_stop.pack_forget()
+            self.btn_main.config(text="Resume")
+            self.btn_main.pack(side="left")
+            self.start_at = int(self.state.get("step", 0) or 0)
+            self.sub_lbl.config(text="Stopped. Your progress is saved; Resume picks up at the current step.")
+            self.btn_stop.config(state="normal", text="Stop")
+        self._post(f)
+
+    def fatal(self, msg):
+        self._post(lambda: (self.title_lbl.config(text="Something unexpected happened"),
+                            self.sub_lbl.config(text=msg + "\n\nThe details panel has the log.")))
+        self.stopped()

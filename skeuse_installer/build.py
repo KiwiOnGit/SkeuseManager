@@ -1,0 +1,204 @@
+# Skeuse Manager - builds the Skeuse (iOS 6.1.4 for iPhone SE) IPSW.
+# Everything comes from the Skeuse GitHub release plus the user's own Apple firmware: the release holds the Skeuse tools and an
+# overlay (Skeuse's own files and binary patches against iOS 6.1.4 / 10.2.1; no Apple file is shipped).
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import zipfile
+
+from . import core, toolchain
+from .core import Proc, StepError
+
+SKEUSE_REPO = "KiwiOnGit/Skeuse"
+RELEASE = "v1.0.0"
+RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
+
+R = core.REPO
+REL_DIR = os.path.join(core.DATA, "release")
+WORK = os.path.join(core.DATA, "work")
+KEYS_FILE = os.path.join(R, "docs", "keys_6.1.4_iPhone5,1.txt")
+STOCK_DMG = os.path.join(WORK, "ios6_rootfs_decrypted.dmg")
+IOS10_DMG = os.path.join(WORK, "ios10_os.dmg")
+MNT6, MNT10 = os.path.join(WORK, "mnt_ios6"), os.path.join(WORK, "mnt_ios10")
+STAGE = os.path.join(WORK, "stage")
+KERNEL_IM4P = os.path.join(WORK, "kernelcache.skeuse.n69")
+OUT_IPSW = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS6_14D27.ipsw")
+BUILD_REV = "4-" + RELEASE
+REV_FILE = OUT_IPSW + ".rev"
+
+
+def env():
+    e = dict(os.environ)
+    e["PYTHONPATH"] = core.PYLIB + os.pathsep + e.get("PYTHONPATH", "")
+    e["COPYFILE_DISABLE"] = "1"
+    return e
+
+
+def can_build():
+    """(ok, reason). Building the iOS 6 image needs macOS (hdiutil/asr)."""
+    if not core.IS_MAC:
+        return False, "Building the iOS 6 image currently needs a Mac."
+    return True, ""
+
+
+def find_built_ipsw():
+    if not (os.path.exists(OUT_IPSW) and os.path.getsize(OUT_IPSW) > 1 << 30):
+        return None
+    try:
+        return OUT_IPSW if open(REV_FILE).read().strip() == BUILD_REV else None
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------- the Skeuse release
+def fetch_release(log, progress=None, cancel=None):
+    """Download and verify the tools + overlay + kernel patch of the pinned Skeuse release; unpack the tools into R."""
+    stamp = os.path.join(R, ".release")
+    os.makedirs(REL_DIR, exist_ok=True)
+    meta_path = os.path.join(REL_DIR, "release.json")
+    log(f"Getting Skeuse {RELEASE} from github.com/{SKEUSE_REPO}...")
+    core.download(RELEASE_URL + "release.json", meta_path, cancel=cancel)
+    meta = json.load(open(meta_path))
+    files = {}
+    for key in ("tools", "overlay", "kernel"):
+        a = meta[key]
+        files[key] = core.download(RELEASE_URL + a["name"], os.path.join(REL_DIR, a["name"]), "sha256", a["sha256"], progress, cancel)
+    if not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(KEYS_FILE)):
+        shutil.rmtree(R, ignore_errors=True)
+        os.makedirs(R)
+        core.safe_extract_tar(files["tools"], R)
+        open(stamp, "w").write(meta["tools"]["sha256"])
+    return files
+
+
+# ---------------------------------------------------------------- Apple firmware
+def _ios10_parts(ipsw10, log):
+    """Extract the iOS 10.2.1 root filesystem image and kernelcache from the user's IPSW."""
+    with zipfile.ZipFile(ipsw10) as z:
+        bm = plistlib.loads(z.read("BuildManifest.plist"))
+        os_dmg = bm["BuildIdentities"][0]["Manifest"]["OS"]["Info"]["Path"]
+        kc = bm["BuildIdentities"][0]["Manifest"]["KernelCache"]["Info"]["Path"]
+        if not os.path.exists(IOS10_DMG):
+            log("Unpacking the iOS 10.2.1 system image...")
+            with z.open(os_dmg) as src, open(IOS10_DMG + ".tmp", "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 22)
+            os.replace(IOS10_DMG + ".tmp", IOS10_DMG)
+        kp = os.path.join(WORK, "kernelcache.stock")
+        with open(kp, "wb") as f:
+            f.write(z.read(kc))
+    return kp
+
+
+def _attach(dmg, mnt, owners, log):
+    if os.path.isdir(os.path.join(mnt, "System")):
+        return
+    os.makedirs(mnt, exist_ok=True)
+    cmd = ["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mnt] + (["-owners", "on"] if owners else []) + [dmg]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise StepError("Could not open the firmware image.\n" + r.stderr[-300:])
+
+
+def _detach(mnt):
+    if os.path.ismount(mnt):
+        subprocess.run(["hdiutil", "detach", "-force", mnt], capture_output=True)
+
+
+def _extract_stock_rootfs(ipsw6, log):
+    """iOS 6.1.4 root filesystem from the downloaded IPSW, decrypted with its published key (owners/modes source)."""
+    import plistlib
+    import re as _re
+    import zipfile
+    key = _re.search(r"RootFSKey\s*=\s*([0-9a-f]{72})", open(KEYS_FILE).read())
+    if not key:
+        raise StepError("The iOS 6.1.4 root key is missing from docs/.")
+    sys.path.insert(0, core.PYLIB)
+    sys.path.insert(0, os.path.join(R, "tools"))
+    import vfdecrypt
+    with zipfile.ZipFile(ipsw6) as z:
+        rp = plistlib.loads(z.read("Restore.plist"))
+        name = rp["SystemRestoreImages"]["User"]
+        enc = os.path.join(core.DATA, name)
+        log(f"Unpacking {name} from the iOS 6.1.4 IPSW...")
+        with z.open(name) as src, open(enc, "wb") as dst:
+            while True:
+                b = src.read(1 << 22)
+                if not b:
+                    break
+                dst.write(b)
+    os.makedirs(os.path.dirname(STOCK_DMG), exist_ok=True)
+    log("Decrypting the iOS 6.1.4 root filesystem...")
+    vfdecrypt.decrypt_dmg(enc, STOCK_DMG + ".tmp", key.group(1))
+    os.replace(STOCK_DMG + ".tmp", STOCK_DMG)
+    os.remove(enc)
+
+
+def _kernel_im4p(files, kc_stock, log, cancel):
+    """Skeuse kernel (AMFI + camera + absinthed AES fix) as the IM4P the IPSW carries."""
+    tools = os.path.join(R, "tools")
+    body0, extra = os.path.join(WORK, "kernel.stock.raw"), os.path.join(WORK, "kernel.extra")
+    p = Proc([sys.executable, "-m", "pyimg4", "im4p", "extract", "-i", kc_stock, "-o", body0, "--extra", extra], env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=600) != 0:
+        raise StepError("Could not read the iOS 10.2.1 kernel.\n" + "\n".join(p.lines[-4:]))
+    raw = os.path.join(WORK, "kernel.skeuse.raw")
+    p = Proc([sys.executable, os.path.join(tools, "overlay.py"), "kernel-apply", "--stock", body0, "--delta", files["kernel"], "--out", raw],
+             env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=600) != 0:
+        raise StepError("Could not patch the kernel.\n" + "\n".join(p.lines[-4:]))
+    data, ex = open(raw, "rb").read(), open(extra, "rb").read()
+    if data[-len(ex):] != ex:
+        raise StepError("The patched kernel does not end with the expected blob; refusing to pack it.")
+    body = os.path.join(WORK, "kernel_body.raw")
+    with open(body, "wb") as f:
+        f.write(data[:-len(ex)])
+    cmd = [sys.executable, "-m", "pyimg4", "im4p", "create", "-i", body, "-o", KERNEL_IM4P, "-f", "krnl",
+           "-d", "KernelCacheBuilder-1162.30.1", "--lzss", "--extra", extra]
+    p = Proc(cmd, env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=600) != 0 or not os.path.exists(KERNEL_IM4P):
+        raise StepError("Could not package the kernel.\n" + "\n".join(p.lines[-4:]))
+
+
+def build(ipsw10, ipsw6, log, step, cancel, progress=None):
+    ok, why = can_build()
+    if not ok:
+        raise StepError(why)
+    os.makedirs(WORK, exist_ok=True)
+    step("Download Skeuse")
+    files = fetch_release(log, progress, cancel)
+    step("Unpacking iOS 6.1.4")
+    if not os.path.exists(STOCK_DMG):
+        _extract_stock_rootfs(ipsw6, log)
+    kc_stock = _ios10_parts(ipsw10, log)
+    try:
+        _attach(STOCK_DMG, MNT6, True, log)
+        _attach(IOS10_DMG, MNT10, False, log)
+        step("Packaging the Skeuse system")
+        owners = os.path.join(WORK, "owners.json")
+        p = Proc([sys.executable, os.path.join(R, "tools", "overlay.py"), "apply", "--overlay", files["overlay"], "--ios6", MNT6,
+                  "--ios10", MNT10, "--stage", STAGE, "--owners", owners], env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=3600) != 0:
+            raise StepError("Applying the Skeuse files failed.\n" + "\n".join(p.lines[-4:]))
+        p = Proc([sys.executable, os.path.join(R, "tools", "build_flash_image.py"), "--no-jb", "--staging", STAGE, "--owners", owners,
+                  "--stock-mount", MNT6], cwd=R, env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=3600) != 0:
+            raise StepError("Packaging the system files failed.\n" + "\n".join(p.lines[-4:]))
+    finally:
+        _detach(MNT6)
+        _detach(MNT10)
+    shutil.rmtree(STAGE, ignore_errors=True)
+    step("Packaging the kernel (AMFI + camera + sign-in fix)")
+    _kernel_im4p(files, kc_stock, log, cancel)
+    step("Building the iOS 6 disk image (this is the long one)")
+    p = Proc([sys.executable, os.path.join(R, "tools", "build_skeuse_ipsw.py"), "--stock-ipsw", ipsw10,
+              "--kernel-im4p", KERNEL_IM4P, "--out", OUT_IPSW], cwd=R, env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(OUT_IPSW):
+        raise StepError("Building the Skeuse IPSW failed.\n" + "\n".join(p.lines[-4:]))
+    open(REV_FILE, "w").write(BUILD_REV)
+    try:
+        os.remove(os.path.join(R, "work", "flash", "root.tar"))   # data.tar stays: the install rebuilds /var from it
+    except OSError:
+        pass
+    return OUT_IPSW

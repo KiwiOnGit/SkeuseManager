@@ -1,0 +1,86 @@
+# Skeuse Manager - updates from the GitHub release of the Manager itself.
+import json
+import os
+import shutil
+import sys
+import tempfile
+import urllib.request
+
+from . import core
+from .core import StepError
+
+VERSION = "1.0.0"
+REPO = "KiwiOnGit/SkeuseManager"
+API = f"https://api.github.com/repos/{REPO}/releases/latest"
+ASSET = "skeuse-manager.tar.gz"
+KEEP = ("data",)   # user files that an update never touches
+
+
+def _vt(v):
+    out = []
+    for p in v.lstrip("vV").split("."):
+        n = "".join(ch for ch in p if ch.isdigit())
+        out.append(int(n) if n else 0)
+    return tuple(out)
+
+
+def _get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "SkeuseManager/" + VERSION, "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout, context=core.ssl_context()) as r:
+        return r.read()
+
+
+def check():
+    """None when up to date or offline, else {"version", "url", "sha256", "notes"}."""
+    try:
+        rel = json.loads(_get(API))
+    except Exception:
+        return None
+    tag = rel.get("tag_name", "")
+    if not tag or _vt(tag) <= _vt(VERSION):
+        return None
+    assets = {a["name"]: a for a in rel.get("assets", [])}
+    if ASSET not in assets:
+        return None
+    sha = None
+    if ASSET + ".sha256" in assets:
+        try:
+            sha = _get(assets[ASSET + ".sha256"]["browser_download_url"]).split()[0].decode()
+        except Exception:
+            sha = None
+    if not sha:
+        d = assets[ASSET].get("digest") or ""
+        sha = d.split(":", 1)[1] if d.startswith("sha256:") else None
+    if not sha:
+        return None   # never apply an update that cannot be verified
+    return {"version": tag.lstrip("vV"), "url": assets[ASSET]["browser_download_url"], "sha256": sha, "notes": rel.get("body") or ""}
+
+
+def apply(info, progress=None, cancel=None):
+    """Download, verify and copy the new files over this app's folder (data/ is kept)."""
+    tmp = tempfile.mkdtemp(prefix="skeuse-update-")
+    try:
+        tar = core.download(info["url"], os.path.join(tmp, ASSET), "sha256", info["sha256"], progress, cancel)
+        out = os.path.join(tmp, "new")
+        os.makedirs(out)
+        core.safe_extract_tar(tar, out)
+        if not os.path.exists(os.path.join(out, "skeuse_installer.py")):
+            raise StepError("The update package looks wrong; nothing was changed.")
+        for name in os.listdir(out):
+            if name in KEEP:
+                continue
+            src, dst = os.path.join(out, name), os.path.join(core.APP_DIR, name)
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst)
+            elif os.path.lexists(dst):
+                os.remove(dst)
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, symlinks=True)
+            else:
+                shutil.copy2(src, dst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def restart():
+    os.execv(sys.executable, [sys.executable] + sys.argv)
