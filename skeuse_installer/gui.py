@@ -188,6 +188,7 @@ class App(tk.Tk):
         self._welcome()
         self._build_picker()
         self._build_settings()
+        self.bind("<Escape>", lambda e: self._close_settings() if self.settings.winfo_ismapped() else None)
         self.after(1500, self._auto_update)
         if os.environ.get("SKEUSE_AUTOSTART") and self.state.get("installed") is None:
             self._choose_ios("6")
@@ -338,7 +339,7 @@ class App(tk.Tk):
 
     def _build_settings(self):
         pg = self.settings = self._full_page()
-        self._top_bar(pg, "Done", lambda: self.settings.place_forget())
+        self._top_bar(pg, "‹ Back", self._close_settings)
         tk.Label(pg, text="Settings", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(30, 10))
 
         def section(title):
@@ -380,8 +381,14 @@ class App(tk.Tk):
         subprocess.Popen(["open" if core.IS_MAC else "xdg-open", path])
 
     def _show_settings(self):
+        # a real page switch: the picker is taken away, so its identical top-right button can never catch the click meant for Back
+        self.picker.place_forget()
         self.settings.place(x=0, y=0, relwidth=1, relheight=1)
         self.settings.lift()
+
+    def _close_settings(self):
+        self.settings.place_forget()
+        self._show_picker()
 
     def _busy(self):
         return bool(self.pipe and self.pipe.is_alive())
