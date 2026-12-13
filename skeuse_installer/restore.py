@@ -1,4 +1,4 @@
-# Skeuse Manager - the turdus_merula restore + tethered boot flow, used for iOS 15.8.8 and for SkeuSE.
+# Skeuse Manager - the turdus_merula restore + tethered boot flow, used for iOS 15.8.8 and for Skeuse.
 #   turdusra1n -D ; turdus_merula --get-shcblock IPSW ; turdusra1n -D ; turdus_merula -o --load-shcblock SHC IPSW
 #   turdusra1n -g ; turdusra1n -g -i SEP.img4 -C SHC ; turdusra1n -TP PTEBLOCK
 import glob
