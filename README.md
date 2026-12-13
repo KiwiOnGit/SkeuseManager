@@ -1,6 +1,6 @@
 # Skeuse Manager
 
-Set up and boot [Skeuse](https://github.com/KiwiOnGit/Skeuse): iOS 6.1.4 on an iPhone SE (1st generation). macOS and Linux, no admin rights.
+Set up and boot [Skeuse](https://github.com/KiwiOnGit/Skeuse): iOS 6.1.4 on an iPhone SE (1st generation). macOS and Linux.
 
 ![Choose an iOS version](docs/picker.png)
 
@@ -30,5 +30,5 @@ Fetched on first run into `data/`:
 
 ## Notes
 
-- Setup erases the phone, so back it up first.
+- Setup erases the phone, backup any data important to you on it.
 - GPL-2.0-or-later. To cut a release: bump `VERSION` in `skeuse_installer/updater.py`, run `./make_release.sh`, and attach `skeuse-manager.tar.gz` and its `.sha256` to a GitHub release.
