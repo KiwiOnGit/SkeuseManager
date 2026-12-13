@@ -236,7 +236,7 @@ def hacktivate(ssh, log):
     log("Hacktivation applied.")
 
 
-# Veteris (App Store workaround): fetched from its author's own repo at install time, never shipped with Skeuse.
+# Veteris (App Store workaround), fetched from its author's repo at install time.
 # AppSync Unified, MobileSubstrate and PreferenceLoader are already part of the Skeuse image.
 VETERIS_REPO = "http://repo.victorlobe.me/debs/"
 VETERIS_DEBS = (

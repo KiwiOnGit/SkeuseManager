@@ -1,6 +1,6 @@
 # Skeuse Manager - builds the Skeuse (iOS 6.1.4 for iPhone SE) IPSW.
 # Everything comes from the Skeuse GitHub release plus the user's own Apple firmware: the release holds the Skeuse tools and an
-# overlay (Skeuse's own files and binary patches against iOS 6.1.4 / 10.2.1; no Apple file is shipped).
+# overlay (Skeuse's own files and binary patches against iOS 6.1.4 / 10.2.1).
 import json
 import os
 import plistlib
@@ -13,7 +13,7 @@ from . import core, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
-RELEASE = "v1.0.0"
+RELEASE = "v1.0.1"
 RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
 
 R = core.REPO

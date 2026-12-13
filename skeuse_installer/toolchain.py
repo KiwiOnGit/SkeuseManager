@@ -121,7 +121,7 @@ KPF_CMD, KPF_PROLOGUE, RET = 0x7134, bytes.fromhex("ff4304d1"), bytes.fromhex("c
 
 
 def make_kpf_noop(turdus):
-    """Derive kpf_noop.bin from the user's own turdusra1n (nothing of it ships with the installer)."""
+    """Derive kpf_noop.bin from the user's own turdusra1n."""
     out = os.path.join(core.DATA, "kpf_noop.bin")
     if os.path.exists(out):
         return out

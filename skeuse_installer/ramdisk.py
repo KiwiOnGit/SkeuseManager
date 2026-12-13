@@ -1,5 +1,5 @@
 # Skeuse Manager - copies the activation files off an iOS 15.8.8 phone using Legacy iOS Kit's SSH ramdisk.
-# Legacy iOS Kit (GPLv3, LukeZGD) is downloaded at run time and only its `--sshrd` mode is used; nothing of it ships here.
+# Legacy iOS Kit (LukeZGD) is downloaded at run time; only its `--sshrd` mode is used.
 import io
 import json
 import os
