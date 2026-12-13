@@ -1,11 +1,12 @@
 #!/bin/sh
-# Starts Skeuse Manager. Uses your Python if it has Tk; otherwise downloads a private one (no sudo).
+# Starts Skeuse Manager. Uses your Python (3.9-3.13, with Tk); otherwise downloads a private one (no sudo).
 cd "$(dirname "$0")" || exit 1
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin"  # Finder starts apps with a short PATH
 HERE=$(pwd)
-ok() { "$1" -c 'import sys,tkinter,ensurepip; sys.exit(sys.version_info<(3,9) or tkinter.TkVersion<8.6)' 2>/dev/null; }
+ok() { "$1" -c 'import sys,tkinter,ensurepip; sys.exit(not (3,9)<=sys.version_info[:2]<=(3,13) or tkinter.TkVersion<8.6)' 2>/dev/null; }
 PY=
 if [ -z "$SKEUSE_PRIVATE_PYTHON" ]; then
-  for c in python3 python3.13 python3.12 python3.11 python3.10 python3.9; do
+  for c in python3.12 python3.13 python3.11 python3.10 python3.9 python3; do
     p=$(command -v "$c" 2>/dev/null) && ok "$p" && PY=$p && break
   done
 fi
