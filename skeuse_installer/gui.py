@@ -437,10 +437,16 @@ class App(tk.Tk):
     def _busy(self):
         return bool(self.pipe and self.pipe.is_alive())
 
-    def _auto_update(self):
+    def _auto_update(self, tries=0):
         if not self.state.get("auto_update", True):
             return
-        threading.Thread(target=lambda: self._post(self._update_found, updater.check(), False), daemon=True).start()
+
+        def work():
+            info = updater.check()
+            self._post(self._update_found, info, False)
+            if not info and updater.last_error and tries < 20:  # offline at launch: try again in a minute
+                self._post(lambda: self.after(60000, lambda: self._auto_update(tries + 1)))
+        threading.Thread(target=work, daemon=True).start()
 
     def _check_now(self):
         self.upd_lbl.config(text="Checking...")
