@@ -437,15 +437,16 @@ class App(tk.Tk):
     def _busy(self):
         return bool(self.pipe and self.pipe.is_alive())
 
-    def _auto_update(self, tries=0):
-        if not self.state.get("auto_update", True):
+    def _auto_update(self):
+        if not self.state.get("auto_update", True) or self._busy():
             return
 
         def work():
             info = updater.check()
-            self._post(self._update_found, info, False)
-            if not info and updater.last_error and tries < 20:  # offline at launch: try again in a minute
-                self._post(lambda: self.after(60000, lambda: self._auto_update(tries + 1)))
+            if info:
+                self._post(self._update_found, info, False)
+            elif updater.last_error:  # offline: keep trying quietly until it comes back
+                self._post(lambda: self.after(3000, self._auto_update))
         threading.Thread(target=work, daemon=True).start()
 
     def _check_now(self):
@@ -453,6 +454,8 @@ class App(tk.Tk):
         threading.Thread(target=lambda: self._post(self._update_found, updater.check(), True), daemon=True).start()
 
     def _update_found(self, info, manual):
+        if not manual and self._busy():  # never touch the app once a run has started
+            return
         self.update_info = info
         if not info:
             if manual:
