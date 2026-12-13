@@ -265,7 +265,7 @@ class App(tk.Tk):
             if stages.STEPS[i][0] in self.skipped:
                 c.create_oval(28, y, 56, y + 28, outline="#3a4054", width=2)
                 c.create_text(42, y + 14, text="–", fill=SIDE_MUTED, font=_font(12, "bold"))
-                c.create_text(70, y + 8, text=title, anchor="w", fill="#5b6177", font=_font(13))
+                c.create_text(70, y + 8, text=self._ios_text(title), anchor="w", fill="#5b6177", font=_font(13))
                 c.create_text(70, y + 27, text="Skipped", anchor="w", fill="#5b6177", font=_font(10))
                 if i < len(stages.STEPS) - 1:
                     c.create_line(42, y + 32, 42, y + 56, fill="#3a4054", width=2)
@@ -274,8 +274,8 @@ class App(tk.Tk):
             col = OK if done else ACCENT if active else "#3a4054"
             c.create_oval(28, y, 56, y + 28, fill=col if (done or active) else SIDE, outline=col, width=2)
             c.create_text(42, y + 14, text="✓" if done else str(i + 1), fill="white" if (done or active) else SIDE_MUTED, font=_font(12, "bold"))
-            c.create_text(70, y + 8, text=title, anchor="w", fill=SIDE_INK if (done or active) else SIDE_MUTED, font=_font(13, "bold" if active else "normal"))
-            c.create_text(70, y + 27, text=desc, anchor="w", fill=SIDE_MUTED, font=_font(10))
+            c.create_text(70, y + 8, text=self._ios_text(title), anchor="w", fill=SIDE_INK if (done or active) else SIDE_MUTED, font=_font(13, "bold" if active else "normal"))
+            c.create_text(70, y + 27, text=self._ios_text(desc), anchor="w", fill=SIDE_MUTED, font=_font(10))
             if i < len(stages.STEPS) - 1:
                 c.create_line(42, y + 32, 42, y + 56, fill=OK if done else "#3a4054", width=2)
             y += 64
@@ -311,7 +311,7 @@ class App(tk.Tk):
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
         self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
-        self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental, coming soon.", "ios7.png", False)
+        self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental: boots only, no activation yet.", "ios7.png", True)
         tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
                  justify="left").pack(side="left", padx=30, anchor="n", pady=40)
 
@@ -336,6 +336,9 @@ class App(tk.Tk):
             for w in (card,) + tuple(card.winfo_children()):
                 if not isinstance(w, ttk.Button):
                     w.bind("<Button-1>", lambda e: self._choose_ios(ver))
+
+    def _ios_text(self, s):
+        return s.replace("iOS 6", "iOS 7") if self.state.get("ios") == "7" else s
 
     def _hide_main(self):
         """Unmap the install view while a full page is up: macOS Tk lets ttk buttons bleed through a placed frame."""
@@ -545,6 +548,8 @@ class App(tk.Tk):
         if getattr(self, "chk_veteris", None):
             self.chk_veteris.pack_forget()
         self.btn_main.pack_forget()
+        if getattr(self, "bootbox", None):
+            self.bootbox.pack_forget()
         if getattr(self, "btn_over", None):
             self.btn_over.pack_forget()
         self.card.pack(fill="x", padx=36, pady=22, before=self.action)

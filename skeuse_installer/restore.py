@@ -196,7 +196,7 @@ class Restorer:
             self.ensure_dfu()
             args = ["-TP", pte]
             if skeuse:
-                args += ["-K", c.kpf_noop, "-V", "-e", BOOTARGS_SKEUSE]
+                args += ["-K", c.kpf_noop, "-V", "-e", BOOTARGS_SKEUSE + (" -v" if c.state.get("ios") == "7" else "")]
             rc, lines = self._run("turdusra1n", args, timeout=300)
             if rc != 0:
                 raise StepError("The phone did not start. Unplug it, then try this step again.\n" + "\n".join(lines[-3:]))

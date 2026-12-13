@@ -54,11 +54,21 @@ def install_libs(log, cancel):
             subprocess.run([py, gp, "--user", "--break-system-packages"], capture_output=True)
         if not pip_ok():
             raise StepError("Python's package installer (pip) is not available and could not be set up.")
+    # An old system pip can't match wheels on newer macOS and falls back to compiling; use a fresh one.
+    newpip = os.path.join(core.DATA, "newpip")
+    env = dict(os.environ, PYTHONPATH=newpip)
+    base = [py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    core.Proc(base + ["--upgrade", "--target", newpip, "pip"], on_line=lambda s: None, cancel=cancel).wait(timeout=300)
+    if not os.path.isdir(os.path.join(newpip, "pip")):
+        env = None
     for pkg in PIP_PACKAGES:
         log(f"Installing helper library: {pkg}")
-        p = core.Proc([py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--upgrade",
-                       "--target", core.PYLIB, pkg], on_line=lambda s: None, cancel=cancel)
-        rc = p.wait(timeout=900)
+        for extra in (["--only-binary=:all:"], []):
+            p = core.Proc(base + ["--upgrade", "--target", core.PYLIB] + extra + [pkg], env=env,
+                          on_line=lambda s: None, cancel=cancel)
+            rc = p.wait(timeout=900)
+            if rc == 0:
+                break
         if rc != 0:
             raise StepError(f"Could not install helper library '{pkg}'.\n" + "\n".join(p.lines[-6:]))
     if core.PYLIB not in sys.path:
