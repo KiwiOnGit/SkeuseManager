@@ -28,6 +28,19 @@ FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("r
 
 
 SKIPPED = {"hack": {"ios15", "activate", "save"}}
+# iOS 7 (experimental): no activation or SSH yet, so the first run is just "does it boot".
+SKIPPED_IOS7 = {"ios15", "activate", "save", "finish"}
+DEV = os.path.dirname(core.APP_DIR)   # the Skeuse checkout this app lives in
+IOS7_IPSW = os.path.join(DEV, "work", "ipsw", "SkeuSE_iPhoneSE_iOS7_14D27.ipsw")
+IOS7_DATA = os.path.join(DEV, "work", "ios7", "flash", "data.tar")
+
+
+def is_ios7(state):
+    return state.get("ios") == "7"
+
+
+def skipped(state):
+    return SKIPPED_IOS7 if is_ios7(state) else SKIPPED.get(state.get("mode"), set())
 
 ACTIVATION_INFO = [
     ("Activation", "activation",
@@ -73,9 +86,12 @@ def _dl_progress(ctx, label):
 
 # ---------------------------------------------------------------- steps
 def step_prep(c):
-    mode = c.ui.pick_activation(ACTIVATION_INFO)
+    if is_ios7(c.state):
+        mode = "hack"
+    else:
+        mode = c.ui.pick_activation(ACTIVATION_INFO)
     c.state.set("mode", mode)
-    c.ui.set_skipped(SKIPPED.get(mode, set()))
+    c.ui.set_skipped(skipped(c.state))
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
     c.subs(PREP_SUBS)
     c.sub("libs")
@@ -84,12 +100,15 @@ def step_prep(c):
     c.sub("turdus")
     c.turdus = toolchain.install_turdus(_dl_progress(c, "turdus_merula"), c.cancel)
     c.kpf_noop = toolchain.make_kpf_noop(c.turdus)
-    c.sub("ipsw15")
-    c.ipsw15 = toolchain.ensure_ipsw(toolchain.IPSW15, _dl_progress(c, "iOS 15.8.8"), c.cancel)
+    ios7 = is_ios7(c.state)
+    if not ios7:
+        c.sub("ipsw15")
+        c.ipsw15 = toolchain.ensure_ipsw(toolchain.IPSW15, _dl_progress(c, "iOS 15.8.8"), c.cancel)
     c.sub("ipsw10")
     c.ipsw10 = toolchain.ensure_ipsw(toolchain.IPSW10, _dl_progress(c, "iOS 10.2.1"), c.cancel)
-    c.sub("ipsw6")
-    c.ipsw6 = toolchain.ensure_ipsw(toolchain.IPSW6, _dl_progress(c, "iOS 6.1.4"), c.cancel)
+    if not ios7:
+        c.sub("ipsw6")
+        c.ipsw6 = toolchain.ensure_ipsw(toolchain.IPSW6, _dl_progress(c, "iOS 6.1.4"), c.cancel)
     c.ui.set_subs(None, "done")
     if not c.ui.confirm("Ready to erase this phone",
                         "The next steps erase everything on the iPhone SE you plug in. Back it up first if you need anything on it.\n\n"
@@ -180,6 +199,12 @@ def step_save(c):
 def step_build(c):
     _ensure_tools(c)
     c.ui.headline("Building Skeuse", "This takes a while.")
+    if is_ios7(c.state):
+        if not os.path.exists(IOS7_IPSW):
+            raise StepError(f"The iOS 7 IPSW is missing: {IOS7_IPSW}\nBuild it with tools/build_skeuse_ipsw.py (see docs/ios7_port.md).")
+        c.skeuse_ipsw = IOS7_IPSW
+        c.log("Using the locally built iOS 7 IPSW.")
+        return
     ready = build.find_built_ipsw()
     if ready:
         c.skeuse_ipsw = ready
@@ -200,12 +225,13 @@ def step_build(c):
 
 def step_ios6(c):
     _ensure_tools(c)
-    c.skeuse_ipsw = c.skeuse_ipsw or build.find_built_ipsw() or c.state.get("skeuse_ipsw")
+    ios7 = is_ios7(c.state)
+    c.skeuse_ipsw = c.skeuse_ipsw or (IOS7_IPSW if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
     if not c.skeuse_ipsw or not os.path.exists(c.skeuse_ipsw):
         raise StepError("The Skeuse IPSW is missing. Run the build step again.")
     c.state.set("skeuse_ipsw", c.skeuse_ipsw)
-    c.ui.headline("Installing iOS 6", "Keep the phone connected.")
-    data_tar = os.path.join(core.REPO, "work", "flash", "data.tar")
+    c.ui.headline("Installing iOS 7" if ios7 else "Installing iOS 6", "Keep the phone connected.")
+    data_tar = IOS7_DATA if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
     if not os.path.exists(data_tar):
         raise StepError("work/flash/data.tar is missing. Run the build step again.")
     r = restore.Restorer(c)
@@ -313,9 +339,9 @@ class Pipeline(threading.Thread):
         keys = [k for k, _, _ in STEPS]
         i = self.start_at
         try:
-            self.ui.set_skipped(SKIPPED.get(self.state.get("mode"), set()) if i > 0 else set())
+            self.ui.set_skipped(skipped(self.state) if i > 0 else set())
             while i < len(keys):
-                if keys[i] in SKIPPED.get(self.state.get("mode"), set()):
+                if keys[i] in skipped(self.state):
                     i += 1
                     continue
                 self.ui.set_step(i)

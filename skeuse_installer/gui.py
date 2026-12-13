@@ -188,6 +188,8 @@ class App(tk.Tk):
         self._welcome()
         self._build_picker()
         self._build_settings()
+        self._hidden = []
+        self._hide_main()
         self.bind("<Escape>", lambda e: self._close_settings() if self.settings.winfo_ismapped() else None)
         self.after(1500, self._auto_update)
         if os.environ.get("SKEUSE_AUTOSTART") and self.state.get("installed") is None:
@@ -307,33 +309,72 @@ class App(tk.Tk):
                  font=_font(13), bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=40, pady=(4, 22))
         row = tk.Frame(pg, bg=BG)
         row.pack(fill="x", padx=40)
-        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2")
-        card.pack(side="left", anchor="n")
-        self._ios6_img = None
+        self._ios_imgs = {}
+        self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
+        self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental, coming soon.", "ios7.png", False)
+        tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
+                 justify="left").pack(side="left", padx=30, anchor="n", pady=40)
+
+    def _ios_card(self, row, ver, title, blurb, img, enabled):
+        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2" if enabled else "")
+        card.pack(side="left", anchor="n", padx=(0, 20))
         try:
-            im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", "ios6.png"))
-            self._ios6_img = im.zoom(2).subsample(3)
-            tk.Label(card, image=self._ios6_img, bg=CARD).pack(side="left")
+            im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", img))
+            self._ios_imgs[ver] = im.zoom(2).subsample(3)
+            tk.Label(card, image=self._ios_imgs[ver], bg=CARD).pack(side="left")
         except tk.TclError:
             pass
         txt = tk.Frame(card, bg=CARD)
         txt.pack(side="left", padx=(26, 10), anchor="n", pady=(40, 0))
-        tk.Label(txt, text="iOS 6.1.4", font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
+        tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
         tk.Label(txt, text="iPhone SE (1st generation)", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
-        tk.Label(txt, text="The classic look, on today's hardware.", font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left",
-                 wraplength=200).pack(fill="x", pady=(10, 0))
-        ttk.Button(txt, text="Select", style="Accent.TButton", command=lambda: self._choose_ios("6")).pack(anchor="w", pady=(18, 0))
-        for w in (card,) + tuple(card.winfo_children()):
-            if not isinstance(w, ttk.Button):
-                w.bind("<Button-1>", lambda e: self._choose_ios("6"))
-        tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
-                 justify="left").pack(side="left", padx=30, anchor="n", pady=40)
+        tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
+        btn = ttk.Button(txt, text="Select" if enabled else "Coming soon", style="Accent.TButton",
+                         command=(lambda: self._choose_ios(ver)) if enabled else None, state="normal" if enabled else "disabled")
+        btn.pack(anchor="w", pady=(18, 0))
+        if enabled:
+            for w in (card,) + tuple(card.winfo_children()):
+                if not isinstance(w, ttk.Button):
+                    w.bind("<Button-1>", lambda e: self._choose_ios(ver))
+
+    def _hide_main(self):
+        """Unmap the install view while a full page is up: macOS Tk lets ttk buttons bleed through a placed frame."""
+        if self._hidden:
+            return
+        pages = (self.picker, self.settings)
+        for w in self.winfo_children():
+            if w in pages or isinstance(w, tk.Toplevel):
+                continue
+            m = w.winfo_manager()
+            if m == "pack":
+                self._hidden.append((w, "pack", w.pack_info()))
+                w.pack_forget()
+            elif m == "grid":
+                self._hidden.append((w, "grid", w.grid_info()))
+                w.grid_remove()
+            elif m == "place":
+                self._hidden.append((w, "place", w.place_info()))
+                w.place_forget()
+
+    def _restore_main(self):
+        for w, m, info in self._hidden:
+            if m == "pack":
+                w.pack(**{k: v for k, v in info.items() if k != "in"})
+            elif m == "grid":
+                w.grid()
+            else:
+                w.place(**{k: v for k, v in info.items() if k != "in"})
+        self._hidden = []
 
     def _choose_ios(self, ver):
         self.state.set("ios", ver)
+        self.title_lbl.config(text=f"Put iOS {ver} on your iPhone SE")
         self.picker.place_forget()
+        self._restore_main()
+        self.update_idletasks()
 
     def _show_picker(self):
+        self._hide_main()
         self.picker.place(x=0, y=0, relwidth=1, relheight=1)
         self.picker.lift()
 
@@ -751,7 +792,7 @@ class App(tk.Tk):
     def finished(self):
         def f():
             self.title_lbl.config(text="Skeuse is installed")
-            self.sub_lbl.config(text="Finish the setup screens on the phone and enjoy iOS 6.\n\n"
+            self.sub_lbl.config(text="Finish the setup screens on the phone and enjoy iOS " + ("7 (experimental: it may sit on the activation screen)" if self.state.get("ios") == "7" else "6") + ".\n\n"
                                      "Skeuse boots through your computer. After the phone is powered off or restarted, open this "
                                      "app and choose “Boot my phone”.")
             self.step_lbl.config(text="DONE")
