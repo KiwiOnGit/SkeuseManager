@@ -450,7 +450,7 @@ class App(tk.Tk):
         self.update_info = info
         if not info:
             if manual:
-                self.upd_lbl.config(text="You have the latest version.")
+                self.upd_lbl.config(text="Could not check: " + updater.last_error if updater.last_error else "You have the latest version.")
             return
         self.upd_lbl.config(text=f"Version {info['version']} is available.")
         self.banner_lbl.config(text=f"Skeuse Manager {info['version']} is available.")

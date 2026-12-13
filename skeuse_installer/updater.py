@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -13,6 +14,7 @@ VERSION = "1.1.2"
 REPO = "KiwiOnGit/SkeuseManager"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 ASSET = "skeuse-manager.tar.gz"
+last_error = None  # why the last check() could not reach GitHub
 KEEP = ("data",)   # user files that an update never touches
 
 
@@ -26,15 +28,24 @@ def _vt(v):
 
 def _get(url, timeout=20):
     req = urllib.request.Request(url, headers={"User-Agent": "SkeuseManager/" + VERSION, "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=timeout, context=core.ssl_context()) as r:
-        return r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=core.ssl_context()) as r:
+            return r.read()
+    except Exception:
+        if not shutil.which("curl"):  # python without root certs: let curl use the system's
+            raise
+        return subprocess.run(["curl", "-fsSL", "--max-time", str(timeout), "-H", "Accept: application/vnd.github+json", url],
+                              check=True, capture_output=True).stdout
 
 
 def check():
     """None when up to date or offline, else {"version", "url", "sha256", "notes"}."""
+    global last_error
+    last_error = None
     try:
         rel = json.loads(_get(API))
-    except Exception:
+    except Exception as e:
+        last_error = str(e)
         return None
     tag = rel.get("tag_name", "")
     if not tag or _vt(tag) <= _vt(VERSION):
