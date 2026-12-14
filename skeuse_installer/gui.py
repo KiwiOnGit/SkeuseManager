@@ -395,8 +395,14 @@ class App(tk.Tk):
             d.buttons([("Back", False, False), ("Continue", True, "danger")])
             if not d.show():
                 return
+        prev = self.state.get("ios")
         self.state.set("ios", ver)
+        if prev and prev != ver:
+            for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
+                self.state.set(k, 0 if k == "step" else False)
+            self._welcome()
         self.title_lbl.config(text=f"Put iOS {ver} on your iPhone SE")
+        self._draw_steps()
         self.picker.place_forget()
         self._restore_main()
         self.update_idletasks()
