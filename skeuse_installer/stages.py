@@ -101,6 +101,8 @@ def step_prep(c):
         mode = "hack"
     else:
         mode = c.ui.pick_activation(ACTIVATION_INFO)
+        if not mode:
+            raise Cancelled()
     c.state.set("mode", mode)
     c.ui.set_skipped(skipped(c.state))
     ios7 = is_ios7(c.state)

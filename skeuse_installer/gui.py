@@ -190,6 +190,7 @@ class App(tk.Tk):
         self.after(40, self._pump)
         self.update_info = None
         self.skeuse_update_info = None
+        self._mode_picked = False
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._welcome()
         self._build_picker()
@@ -395,12 +396,22 @@ class App(tk.Tk):
             d.buttons([("Back", False, False), ("Continue", True, "danger")])
             if not d.show():
                 return
+            self._mode_picked = False
+        elif not (self.state.get("installed") or restore.boot_files_ready()):
+            mode = self._activation_dialog(stages.ACTIVATION_INFO)
+            if not mode:
+                return
+            self.state.set("mode", mode)
+            self._mode_picked = True
+        else:
+            self._mode_picked = False
         prev = self.state.get("ios")
         self.state.set("ios", ver)
         if prev and prev != ver:
             for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
                 self.state.set(k, 0 if k == "step" else False)
             self._welcome()
+        self.skipped = set(stages.skipped(self.state))
         self.title_lbl.config(text=f"Put iOS {ver} on your iPhone SE")
         self._draw_steps()
         self.picker.place_forget()
@@ -751,6 +762,9 @@ class App(tk.Tk):
         self._post(f)
 
     def pick_activation(self, options):
+        if self._mode_picked and self.state.get("mode"):
+            self._mode_picked = False
+            return self.state.get("mode")
         return self._ask(self._activation_dialog, options)
 
     def _activation_dialog(self, options):
@@ -770,6 +784,7 @@ class App(tk.Tk):
             if off:
                 b.state(["disabled"])
             b.pack(anchor="w")
+        d.buttons([("Back", None, False)])
         return d.show()
 
     def set_step(self, i):
