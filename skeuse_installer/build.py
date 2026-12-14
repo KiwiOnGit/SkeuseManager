@@ -13,7 +13,7 @@ from . import core, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
-RELEASE = "v1.1.0"
+RELEASE = "v1.1.1"
 RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
 
 R = core.REPO
@@ -25,6 +25,7 @@ IOS10_DMG = os.path.join(WORK, "ios10_os.dmg")
 MNT6, MNT10 = os.path.join(WORK, "mnt_ios6"), os.path.join(WORK, "mnt_ios10")
 STAGE = os.path.join(WORK, "stage")
 KERNEL_IM4P = os.path.join(WORK, "kernelcache.skeuse.n69")
+KERNEL_IM4P_U = os.path.join(WORK, "kernelcache.skeuse.n69u")
 OUT_IPSW = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS6_14D27.ipsw")
 BUILD_REV = "4-" + RELEASE
 REV_FILE = OUT_IPSW + ".rev"
@@ -66,7 +67,9 @@ def fetch_release(log, progress=None, cancel=None):
     core.download(RELEASE_URL + "release.json", meta_path, cancel=cancel)
     meta = json.load(open(meta_path))
     files = {}
-    for key in ("tools", "overlay", "kernel"):
+    for key in ("tools", "overlay", "kernel", "kernel_n69u"):
+        if key not in meta and key == "kernel_n69u":   # older releases only carry the n69 kernel
+            continue
         a = meta[key]
         files[key] = core.download(RELEASE_URL + a["name"], os.path.join(REL_DIR, a["name"]), "sha256", a["sha256"], progress, cancel)
     if not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(KEYS_FILE)):
@@ -83,15 +86,18 @@ def _ios10_parts(ipsw10, log):
     with zipfile.ZipFile(ipsw10) as z:
         bm = plistlib.loads(z.read("BuildManifest.plist"))
         os_dmg = bm["BuildIdentities"][0]["Manifest"]["OS"]["Info"]["Path"]
-        kc = bm["BuildIdentities"][0]["Manifest"]["KernelCache"]["Info"]["Path"]
+        kcs = {bi["Info"]["DeviceClass"]: bi["Manifest"]["KernelCache"]["Info"]["Path"] for bi in bm["BuildIdentities"]}
         if not os.path.exists(IOS10_DMG):
             log("Unpacking the iOS 10.2.1 system image...")
             with z.open(os_dmg) as src, open(IOS10_DMG + ".tmp", "wb") as dst:
                 shutil.copyfileobj(src, dst, 1 << 22)
             os.replace(IOS10_DMG + ".tmp", IOS10_DMG)
-        kp = os.path.join(WORK, "kernelcache.stock")
-        with open(kp, "wb") as f:
-            f.write(z.read(kc))
+        kp = {}
+        for board, name in (("n69ap", "kernelcache.stock"), ("n69uap", "kernelcache.stock.n69u")):
+            if board in kcs:
+                kp[board] = os.path.join(WORK, name)
+                with open(kp[board], "wb") as f:
+                    f.write(z.read(kcs[board]))
     return kp
 
 
@@ -152,7 +158,7 @@ def _extract_stock_rootfs(ipsw6, log):
     os.remove(enc)
 
 
-def _kernel_im4p(files, kc_stock, log, cancel):
+def _kernel_im4p(delta, kc_stock, dest, log, cancel):
     """Skeuse kernel (AMFI + camera + absinthed AES fix) as the IM4P the IPSW carries."""
     tools = os.path.join(R, "tools")
     body0, extra = os.path.join(WORK, "kernel.stock.raw"), os.path.join(WORK, "kernel.extra")
@@ -160,7 +166,7 @@ def _kernel_im4p(files, kc_stock, log, cancel):
     if p.wait(timeout=600) != 0:
         raise StepError("Could not read the iOS 10.2.1 kernel.\n" + "\n".join(p.lines[-4:]))
     raw = os.path.join(WORK, "kernel.skeuse.raw")
-    p = Proc([sys.executable, os.path.join(tools, "overlay.py"), "kernel-apply", "--stock", body0, "--delta", files["kernel"], "--out", raw],
+    p = Proc([sys.executable, os.path.join(tools, "overlay.py"), "kernel-apply", "--stock", body0, "--delta", delta, "--out", raw],
              env=env(), on_line=log, cancel=cancel)
     if p.wait(timeout=600) != 0:
         raise StepError("Could not patch the kernel.\n" + "\n".join(p.lines[-4:]))
@@ -170,10 +176,10 @@ def _kernel_im4p(files, kc_stock, log, cancel):
     body = os.path.join(WORK, "kernel_body.raw")
     with open(body, "wb") as f:
         f.write(data[:-len(ex)])
-    cmd = [sys.executable, "-m", "pyimg4", "im4p", "create", "-i", body, "-o", KERNEL_IM4P, "-f", "krnl",
+    cmd = [sys.executable, "-m", "pyimg4", "im4p", "create", "-i", body, "-o", dest, "-f", "krnl",
            "-d", "KernelCacheBuilder-1162.30.1", "--lzss", "--extra", extra]
     p = Proc(cmd, env=env(), on_line=log, cancel=cancel)
-    if p.wait(timeout=600) != 0 or not os.path.exists(KERNEL_IM4P):
+    if p.wait(timeout=600) != 0 or not os.path.exists(dest):
         raise StepError("Could not package the kernel.\n" + "\n".join(p.lines[-4:]))
 
 
@@ -220,10 +226,14 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None):
                     pass
     shutil.rmtree(STAGE, ignore_errors=True)
     step("Packaging the kernel (AMFI + camera + sign-in fix)")
-    _kernel_im4p(files, kc_stock, log, cancel)
+    _kernel_im4p(files["kernel"], kc_stock["n69ap"], KERNEL_IM4P, log, cancel)
+    extra_args = []
+    if "kernel_n69u" in files and "n69uap" in kc_stock:
+        _kernel_im4p(files["kernel_n69u"], kc_stock["n69uap"], KERNEL_IM4P_U, log, cancel)
+        extra_args = ["--kernel-n69u-im4p", KERNEL_IM4P_U]
     step("Building the iOS 6 disk image (this is the long one)")
     p = Proc([sys.executable, os.path.join(R, "tools", "build_skeuse_ipsw.py"), "--stock-ipsw", ipsw10,
-              "--kernel-im4p", KERNEL_IM4P, "--out", OUT_IPSW], cwd=R, env=env(), on_line=log, cancel=cancel)
+              "--kernel-im4p", KERNEL_IM4P, "--out", OUT_IPSW] + extra_args, cwd=R, env=env(), on_line=log, cancel=cancel)
     if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(OUT_IPSW):
         raise StepError("Building the Skeuse IPSW failed.\n" + "\n".join(p.lines[-4:]))
     open(REV_FILE, "w").write(BUILD_REV)
