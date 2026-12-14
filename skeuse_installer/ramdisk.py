@@ -28,9 +28,34 @@ def kit_dir():
     return None
 
 
+def _patch_kit(d):
+    """Patch Legacy iOS Kit's restore.sh so it never blocks on an interactive sudo prompt (idempotent)."""
+    sh = os.path.join(d, "restore.sh")
+    src = open(sh).read()
+    changed = False
+    patches = [
+        # Never run its sudo package installer
+        ('if [[ ! -s ../saved/firstrun || $(cat ../saved/firstrun) != "$platform_ver" || $check_fail == 1 ]]; then',
+         'if [[ $check_fail == 1 ]]; then'),
+        # Never run its sudo udev rule setup (Skeuse Manager installs its own udev rule via pkexec)
+        ('install_udev_rules() {\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"',
+         'install_udev_rules() {\n    return\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"'),
+    ]
+    for old, new in patches:
+        if new in src:
+            continue
+        if src.count(old) != 1:
+            raise StepError("The ramdisk tool changed upstream and this app doesn't know it yet.")
+        src = src.replace(old, new)
+        changed = True
+    if changed:
+        open(sh, "w").write(src)
+
+
 def install_kit(progress, cancel):
     d = kit_dir()
     if d:
+        _patch_kit(d)
         return d
     missing = [c for c in NEED_CMDS if not core.which(c)]
     if missing:
@@ -44,12 +69,7 @@ def install_kit(progress, cancel):
     d = kit_dir()
     if not d:
         raise StepError("The ramdisk tool downloaded but looks incomplete.")
-    sh = os.path.join(d, "restore.sh")
-    src = open(sh).read()
-    old = 'if [[ ! -s ../saved/firstrun || $(cat ../saved/firstrun) != "$platform_ver" || $check_fail == 1 ]]; then'
-    if src.count(old) != 1:
-        raise StepError("The ramdisk tool changed upstream and this app doesn't know it yet.")
-    open(sh, "w").write(src.replace(old, "if [[ $check_fail == 1 ]]; then"))  # never run its sudo package installer
+    _patch_kit(d)
     for sub in ("bin/macos", "bin/linux/x86_64", "bin/linux/arm64"):
         p = os.path.join(d, sub)
         if os.path.isdir(p):
