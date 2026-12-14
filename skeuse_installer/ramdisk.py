@@ -106,11 +106,26 @@ class Ramdisk:
         restorer.ensure_dfu()
         c.sub("rd_boot")
         c.progress(None, "Building and booting the ramdisk (downloads a few files from Apple)...")
-        ready = {"ok": False}
+        ready = {"ok": False, "resets": 0, "ssh_stuck": False}
 
         def watch(line):
             if re.search(r"Password: alpine \| Port: ?%d|SSH Ramdisk Menu" % SSH_PORT, line):
                 ready["ok"] = True
+                return
+            if "Sending ramdisk" in line or "Running ramdisk" in line:
+                c.progress(None, "Starting the ramdisk on the phone...")
+            elif "Booting, please wait" in line:
+                c.progress(None, "Waiting for the ramdisk to start...")
+            elif "Waiting for device" in line or "unplug and replug" in line.lower():
+                c.progress(None, "Waiting for the ramdisk — unplug and replug the cable if it stays here.")
+            if re.search(r"kex_exchange_identification|Connection reset by peer|Connection refused", line, re.I):
+                ready["resets"] += 1
+                if ready["resets"] == 3:
+                    c.progress(None, "Waiting for the ramdisk — unplug and replug the cable if it stays here.")
+                if ready["resets"] >= 30:  # ~60s of failed SSH handshakes over iproxy
+                    ready["ssh_stuck"] = True
+            elif line.strip():
+                ready["resets"] = 0
 
         def prompt(text):
             if re.search(r"Press Enter", text, re.I):
@@ -140,6 +155,11 @@ class Ramdisk:
                 if core.IS_LINUX and re.search(r"permission denied|LIBUSB_ERROR_ACCESS|Insufficient permissions", tail, re.I):
                     raise StepError("USB_PERMISSION")
                 raise StepError("The ramdisk did not start.\n" + tail)
+            if ready["ssh_stuck"]:
+                self.proc.kill()
+                hint = (" Make sure usbmuxd is running (sudo systemctl start usbmuxd), then unplug and replug the cable and try again."
+                        if core.IS_LINUX else " Unplug and replug the cable, then try again.")
+                raise StepError("The ramdisk started, but SSH could not connect (connection reset by peer)." + hint)
             if c.cancel.is_set():
                 self.proc.kill()
                 raise core.Cancelled()
