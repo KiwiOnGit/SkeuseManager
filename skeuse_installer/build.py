@@ -13,7 +13,7 @@ from . import core, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
-RELEASE = "v1.1.1"
+RELEASE = "v1.1.2"
 RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
 
 R = core.REPO
@@ -58,20 +58,22 @@ def find_built_ipsw():
 
 
 # ---------------------------------------------------------------- the Skeuse release
-def fetch_release(log, progress=None, cancel=None):
-    """Download and verify the tools + overlay + kernel patch of the pinned Skeuse release; unpack the tools into R."""
+def fetch_release(log, progress=None, cancel=None, release=None, release_url=None):
+    """Download and verify the tools + overlay + kernel patch of a Skeuse release; unpack the tools into R."""
+    rel = release or RELEASE
+    url = release_url or (f"https://github.com/{SKEUSE_REPO}/releases/download/{rel}/" if release else RELEASE_URL)
     stamp = os.path.join(R, ".release")
     os.makedirs(REL_DIR, exist_ok=True)
     meta_path = os.path.join(REL_DIR, "release.json")
-    log(f"Getting Skeuse {RELEASE} from github.com/{SKEUSE_REPO}...")
-    core.download(RELEASE_URL + "release.json", meta_path, cancel=cancel)
+    log(f"Getting Skeuse {rel} from github.com/{SKEUSE_REPO}...")
+    core.download(url + "release.json", meta_path, cancel=cancel)
     meta = json.load(open(meta_path))
     files = {}
     for key in ("tools", "overlay", "kernel", "kernel_n69u"):
         if key not in meta and key == "kernel_n69u":   # older releases only carry the n69 kernel
             continue
         a = meta[key]
-        files[key] = core.download(RELEASE_URL + a["name"], os.path.join(REL_DIR, a["name"]), "sha256", a["sha256"], progress, cancel)
+        files[key] = core.download(url + a["name"], os.path.join(REL_DIR, a["name"]), "sha256", a["sha256"], progress, cancel)
     if not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(KEYS_FILE)):
         shutil.rmtree(R, ignore_errors=True)
         os.makedirs(R)

@@ -17,6 +17,10 @@ IPSW10 = dict(
     name="iPhoneSE_10.2.1_14D27_Restore.ipsw",
     url="http://appldnld.apple.com/ios10.2.1/031-96769-20170112-61558B4E-D81D-11E6-9610-F301D55B5B9D/iPhoneSE_10.2.1_14D27_Restore.ipsw",
     sha1="a091a70b44f8aeb347408447c15d1718f8c9962a", size=2355627938, label="iOS 10.2.1 for iPhone SE")  # base for the Skeuse build
+IPSW1033 = dict(
+    name="iPhone_4.0_64bit_10.3.3_14G60_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.3.3/091-23133-20170719-CA8E78E6-6977-11E7-968B-2B9100BA0AE3/iPhone_4.0_64bit_10.3.3_14G60_Restore.ipsw",
+    sha1="46067e863e47f93bc867e865063bd8848cd80e9e", size=2541278062, label="iOS 10.3.3 for iPhone SE")  # APFS->HFS bridge before 10.2.1
 IPSW15 = dict(
     name="iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw",
     url="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw",

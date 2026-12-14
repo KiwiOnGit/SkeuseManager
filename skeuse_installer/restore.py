@@ -3,6 +3,7 @@
 #   turdusra1n -g ; turdusra1n -g -i SEP.img4 -C SHC ; turdusra1n -TP PTEBLOCK
 import glob
 import os
+import time
 import re
 import shutil
 import subprocess
@@ -70,8 +71,10 @@ class Restorer:
 
     # -------------------------------------------------------------- DFU
     def ensure_dfu(self):
-        if core.device_mode() in ("dfu", "pwned-dfu"):
-            return
+        for _ in range(12):  # the phone drops off USB for a moment between steps; give it time before asking
+            if core.device_mode() in ("dfu", "pwned-dfu"):
+                return
+            time.sleep(0.5)
         self.c.ui.dfu_wizard()  # blocks until the device shows up in DFU or the user cancels
         if core.device_mode() not in ("dfu", "pwned-dfu"):
             raise StepError("The phone did not enter DFU mode.")
@@ -113,6 +116,8 @@ class Restorer:
 
         def get_block():
             self.pwn()  # no-op while still in pwned DFU; re-enters DFU after a failed try
+            for f in glob.glob(os.path.join(self.cwd, "block/*restore-shcblock*")):
+                os.remove(f)  # stale blocks from an earlier IPSW (e.g. 10.3.3) would hide a failed run
             rc, _ = self._run("turdus_merula", ["--get-shcblock", ipsw], timeout=900)
             shc = self._newest("block/*restore-shcblock*")
             if rc != 0 or not shc:
@@ -170,6 +175,8 @@ class Restorer:
 
             def blocks1():
                 self.ensure_dfu()
+                for f in glob.glob(os.path.join(self.cwd, "block/*current-shcblock*")):
+                    os.remove(f)  # stale ones would hide a failed run
                 rc, _ = self._run("turdusra1n", ["-g"], timeout=300)
                 shc = self._newest("block/*current-shcblock*")
                 if rc != 0 or not shc:

@@ -4,7 +4,7 @@ import threading
 import traceback
 import time
 
-from . import build, core, phone, ramdisk, restore, toolchain
+from . import build, core, phone, phone_update, ramdisk, restore, toolchain
 from .core import Cancelled, StepError
 
 STEPS = [
@@ -13,11 +13,13 @@ STEPS = [
     ("activate", "Activate", "Set up the phone"),
     ("save", "Save activation", "Copy activation off the phone"),
     ("build", "Build Skeuse", "Create the iOS 6 system"),
+    ("ios1033", "Prepare iOS 10.3.3", "Resets storage for iOS 10"),
     ("ios6", "Install iOS 6", "Put Skeuse on the phone"),
     ("finish", "Finish up", "Restore activation, secure SSH"),
 ]
 
-PREP_SUBS = [("libs", "Helper libraries"), ("turdus", "turdus_merula"), ("ipsw15", "iOS 15.8.8 firmware"), ("ipsw10", "iOS 10.2.1 firmware"), ("ipsw6", "iOS 6.1.4 firmware")]
+PREP_SUBS = [("libs", "Helper libraries"), ("turdus", "turdus_merula"), ("ipsw15", "iOS 15.8.8 firmware"),
+             ("ipsw1033", "iOS 10.3.3 firmware"), ("ipsw10", "iOS 10.2.1 firmware"), ("ipsw6", "iOS 6.1.4 firmware")]
 RESTORE_SUBS = [("dfu1", "Enter DFU mode"), ("keys", "Read security keys"), ("dfu2", "Enter DFU mode again"),
                 ("restore", "Install the system"), ("blocks", "Prepare to start"), ("boot", "Start the phone")]
 BUILD_SUBS = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 6.1.4", "Unpack iOS 6.1.4"), ("Packaging the Skeuse system", "Package the system"),
@@ -25,6 +27,15 @@ BUILD_SUBS = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 6.1.4", "U
               ("Building the iOS 6 disk image (this is the long one)", "Build the disk image")]
 SAVE_SUBS = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_copy", "Copy activation files"), ("rd_back", "Restart iOS 15.8.8")]
 FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("restart", "Restart"), ("apps", "Veteris"), ("ssh", "Secure SSH")]
+UPDATE_SUBS = [
+    ("prep", "Download Skeuse update"),
+    ("rd_dfu", "Enter DFU mode"),
+    ("rd_boot", "Start the ramdisk"),
+    ("inspect", "Check what needs updating"),
+    ("prepare", "Prepare updated files"),
+    ("apply", "Update the phone"),
+    ("boot", "Start the phone"),
+]
 
 
 SKIPPED = {"hack": {"ios15", "activate", "save"}}
@@ -59,7 +70,7 @@ class Ctx:
         self.ui, self.state, self.cancel = ui, state, cancel
         self.turdus = None
         self.kpf_noop = None
-        self.ipsw10 = self.ipsw15 = self.ipsw6 = self.skeuse_ipsw = None
+        self.ipsw10 = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.skeuse_ipsw = None
         self._subs = []
 
     def log(self, s):
@@ -92,18 +103,20 @@ def step_prep(c):
         mode = c.ui.pick_activation(ACTIVATION_INFO)
     c.state.set("mode", mode)
     c.ui.set_skipped(skipped(c.state))
+    ios7 = is_ios7(c.state)
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
-    c.subs(PREP_SUBS)
+    c.subs([x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15") and not (ios7 and x[0] == "ipsw6")])
     c.sub("libs")
     if not toolchain.libs_ready():
         toolchain.install_libs(c.log, c.cancel)
     c.sub("turdus")
     c.turdus = toolchain.install_turdus(_dl_progress(c, "turdus_merula"), c.cancel)
     c.kpf_noop = toolchain.make_kpf_noop(c.turdus)
-    ios7 = is_ios7(c.state)
-    if not ios7:
+    if not ios7 and mode != "hack":
         c.sub("ipsw15")
         c.ipsw15 = toolchain.ensure_ipsw(toolchain.IPSW15, _dl_progress(c, "iOS 15.8.8"), c.cancel)
+    c.sub("ipsw1033")
+    c.ipsw1033 = toolchain.ensure_ipsw(toolchain.IPSW1033, _dl_progress(c, "iOS 10.3.3"), c.cancel)
     c.sub("ipsw10")
     c.ipsw10 = toolchain.ensure_ipsw(toolchain.IPSW10, _dl_progress(c, "iOS 10.2.1"), c.cancel)
     if not ios7:
@@ -124,6 +137,7 @@ def _ensure_tools(c):
             raise StepError("The tools are missing. Go back to the first step.")
         c.kpf_noop = toolchain.make_kpf_noop(c.turdus)
     c.ipsw15 = c.ipsw15 or toolchain.ipsw_path(toolchain.IPSW15)
+    c.ipsw1033 = c.ipsw1033 or toolchain.ipsw_path(toolchain.IPSW1033)
     c.ipsw10 = c.ipsw10 or toolchain.ipsw_path(toolchain.IPSW10)
     c.ipsw6 = c.ipsw6 or toolchain.ipsw_path(toolchain.IPSW6)
 
@@ -223,6 +237,17 @@ def step_build(c):
     c.ui.set_subs(None, "done")
 
 
+def step_ios1033(c):
+    _ensure_tools(c)
+    c.ui.headline("Preparing iOS 10.3.3", "Required before iOS 10.2.1 so tethered booting works reliably.")
+    if not c.ipsw1033 or not os.path.exists(c.ipsw1033):
+        c.ipsw1033 = toolchain.ensure_ipsw(toolchain.IPSW1033, _dl_progress(c, "iOS 10.3.3"), c.cancel)
+    subs = [x for x in RESTORE_SUBS if x[0] not in ("blocks", "boot")]
+    c.subs(subs)
+    restore.Restorer(c).restore(c.ipsw1033, "")
+    c.ui.set_subs(None, "done")
+
+
 def step_ios6(c):
     _ensure_tools(c)
     ios7 = is_ios7(c.state)
@@ -314,16 +339,18 @@ def step_finish(c):
                 c.state.set("veteris_done", True)
             except StepError as e:   # optional: never fail the install over it
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
+        phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log)
         c.sub("ssh")
         _password_dialog(c, ssh)
     finally:
         ssh.close()
     c.ui.set_subs(None, "done")
+    c.state.set("installed_release", build.RELEASE)
     c.state.set("installed", True)
 
 
 RUNNERS = {"prep": step_prep, "ios15": step_ios15, "activate": step_activate, "save": step_save,
-           "build": step_build, "ios6": step_ios6, "finish": step_finish}
+           "build": step_build, "ios1033": step_ios1033, "ios6": step_ios6, "finish": step_finish}
 
 
 class Pipeline(threading.Thread):
@@ -435,3 +462,43 @@ class CheckKey(Pipeline):
         except Exception:
             self.ui.log("ERROR: " + traceback.format_exc())
             self.ui.fatal("The check failed.")
+
+
+class UpdatePhone(Pipeline):
+    """In-place Skeuse OS update (rootfs + kernel) over the SSH ramdisk; preserves all user data in /var."""
+
+    def __init__(self, ui, state, release_info=None):
+        super().__init__(ui, state, 0)
+        self.release_info = release_info
+
+    def run(self):
+        self.ui.begin_run("update")
+        try:
+            c = self.ctx
+            ver = self.release_info["version"] if self.release_info else "latest"
+            self.ui.headline("Updating Skeuse", f"Updating to {ver} without erasing your apps or data.")
+            subs = UPDATE_SUBS if restore.boot_files_ready() else [s for s in UPDATE_SUBS if s[0] != "boot"]
+            c.subs(subs)
+            while True:
+                try:
+                    installed_ver = phone_update.update_phone(c, self.release_info)
+                    break
+                except StepError as e:
+                    if str(e) == "USB_PERMISSION":
+                        if self.ui.confirm("USB permission needed",
+                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
+                                           "Your system will ask for your password.", "Allow"):
+                            restore.install_udev_rule()
+                            continue
+                        raise Cancelled()
+                    raise
+            self.ui.set_subs(None, "done")
+            self.ui.finished_update(installed_ver, booted=restore.boot_files_ready())
+        except Cancelled:
+            self.ui.stopped()
+        except StepError as e:
+            self.ui.log(f"UPDATE ERROR: {e}\n{traceback.format_exc()}")
+            self.ui.fatal(str(e))
+        except Exception as e:
+            self.ui.log("ERROR: " + traceback.format_exc())
+            self.ui.fatal(str(e))

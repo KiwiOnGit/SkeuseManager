@@ -123,6 +123,10 @@ class DfuWizard(Dialog):
     def _tick(self):
         if not self.alive:
             return
+        if core.device_mode() in ("dfu", "pwned-dfu"):  # already there: stop guiding
+            self.alive = False
+            self.done("ok")
+            return
         total, title, hint = self.PHASES[self.i]
         self.phase.config(text=f"{self.i + 1}.  {title}")
         self.hint.config(text=hint)
@@ -184,6 +188,7 @@ class App(tk.Tk):
         self._build()
         self.after(40, self._pump)
         self.update_info = None
+        self.skeuse_update_info = None
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._welcome()
         self._build_picker()
@@ -399,7 +404,10 @@ class App(tk.Tk):
             return v
 
         u = section("Updates")
-        tk.Label(u, text=f"Skeuse Manager {updater.VERSION}", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        inst_rel = self.state.get("installed_release")
+        rel_txt = f"Skeuse Manager {updater.VERSION}" + (f"  ·  Phone: Skeuse {inst_rel}" if inst_rel else "")
+        self.ver_lbl = tk.Label(u, text=rel_txt, font=_font(12), bg=CARD, fg=MUTED, anchor="w")
+        self.ver_lbl.pack(fill="x")
         check(u, "auto_update", "Check for updates when Skeuse Manager starts", True)
         check(u, "auto_install", "Install updates automatically", True)
         r = tk.Frame(u, bg=CARD)
@@ -443,6 +451,9 @@ class App(tk.Tk):
 
         def work():
             info = updater.check()
+            sk_info = updater.check_skeuse(self.state.get("installed_release"))
+            if sk_info:
+                self._post(self._skeuse_update_found, sk_info)
             if info:
                 self._post(self._update_found, info, False)
             elif updater.last_error:  # offline: keep trying quietly until it comes back
@@ -451,7 +462,18 @@ class App(tk.Tk):
 
     def _check_now(self):
         self.upd_lbl.config(text="Checking...")
-        threading.Thread(target=lambda: self._post(self._update_found, updater.check(), True), daemon=True).start()
+
+        def work():
+            info = updater.check()
+            sk_info = updater.check_skeuse(self.state.get("installed_release"))
+            self._post(self._skeuse_update_found, sk_info)
+            self._post(self._update_found, info, True)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _skeuse_update_found(self, sk_info):
+        self.skeuse_update_info = sk_info
+        if sk_info and getattr(self, "btn_upd_phone", None) and self.btn_upd_phone.winfo_exists():
+            self.btn_upd_phone.config(text=f"Update Skeuse ({sk_info['version']})")
 
     def _update_found(self, info, manual):
         if not manual and self._busy():  # never touch the app once a run has started
@@ -459,7 +481,12 @@ class App(tk.Tk):
         self.update_info = info
         if not info:
             if manual:
-                self.upd_lbl.config(text="Could not check: " + updater.last_error if updater.last_error else "You have the latest version.")
+                if updater.last_error:
+                    self.upd_lbl.config(text="Could not check: " + updater.last_error)
+                elif self.skeuse_update_info:
+                    self.upd_lbl.config(text=f"Manager is up to date. Skeuse {self.skeuse_update_info['version']} is available for your phone.")
+                else:
+                    self.upd_lbl.config(text="You have the latest version.")
             return
         self.upd_lbl.config(text=f"Version {info['version']} is available.")
         self.banner_lbl.config(text=f"Skeuse Manager {info['version']} is available.")
@@ -491,7 +518,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ run control
     def _welcome(self):
-        for nm in ("btn_chk", "btn_boot", "btn_over", "bootbox", "btn_ver"):
+        for nm in ("btn_chk", "btn_boot", "btn_upd_phone", "btn_over", "bootbox", "btn_ver", "btn_done"):
             w = getattr(self, nm, None)
             if w is not None:
                 w.destroy()
@@ -523,15 +550,23 @@ class App(tk.Tk):
                                               command=lambda: self.state.set("veteris", self.veteris_var.get()))
             self.chk_veteris.pack(fill="x", padx=36, pady=(10, 0), before=self.action)
         self.btn_main.pack(side="left")
+        upd_label = f"Update Skeuse ({self.skeuse_update_info['version']})" if self.skeuse_update_info else "Update Skeuse"
         if self.state.get("installed") or restore.boot_files_ready():
             self.bootbox = tk.Frame(self.action.master, bg=CARD, padx=20, pady=14, highlightbackground=LINE, highlightthickness=1)
             self.bootbox.pack(fill="x", padx=36, pady=(18, 0))
-            tk.Label(self.bootbox, text="Boot my phone", font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
-            tk.Label(self.bootbox, text="Skeuse starts through this computer every time the phone is powered off or restarts. "
-                     "Plug the phone in and press the button; the saved files from the install are used, nothing is erased.",
+            tk.Label(self.bootbox, text="Already running Skeuse", font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
+            tk.Label(self.bootbox, text="Skeuse starts through this computer after every power-off. "
+                     "You can also update Skeuse in place without erasing your apps or data.",
                      font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=540).pack(fill="x", pady=(6, 10))
-            self.btn_boot = ttk.Button(self.bootbox, text="Boot my phone", style="Accent.TButton", command=self._boot_only)
-            self.btn_boot.pack(anchor="w")
+            brow = tk.Frame(self.bootbox, bg=CARD)
+            brow.pack(fill="x")
+            self.btn_boot = ttk.Button(brow, text="Boot my phone", style="Accent.TButton", command=self._boot_only)
+            self.btn_boot.pack(side="left")
+            self.btn_upd_phone = ttk.Button(brow, text=upd_label, style="Quiet.TButton", command=self._update_phone)
+            self.btn_upd_phone.pack(side="left", padx=(10, 0))
+        else:
+            self.btn_upd_phone = ttk.Button(self.action, text=upd_label, style="Quiet.TButton", command=self._update_phone)
+            self.btn_upd_phone.pack(side="left", padx=(10, 0))
         self.btn_ver = ttk.Button(self.action, text="‹ iOS versions", style="Quiet.TButton", command=self._show_picker)
         self.btn_ver.pack(side="left", padx=(10, 0))
         self.btn_chk = ttk.Button(self.action, text="Check phone key", style="Quiet.TButton", command=self._check_key)
@@ -551,16 +586,14 @@ class App(tk.Tk):
         self.flog("start over")
         self._welcome()
 
+    def _hide_welcome_controls(self):
+        for nm in ("btn_ver", "chk_veteris", "btn_main", "btn_chk", "btn_upd_phone", "bootbox", "btn_over", "btn_done"):
+            w = getattr(self, nm, None)
+            if w is not None and w.winfo_exists():
+                w.pack_forget()
+
     def _start(self):
-        if getattr(self, "btn_ver", None):
-            self.btn_ver.pack_forget()
-        if getattr(self, "chk_veteris", None):
-            self.chk_veteris.pack_forget()
-        self.btn_main.pack_forget()
-        if getattr(self, "bootbox", None):
-            self.bootbox.pack_forget()
-        if getattr(self, "btn_over", None):
-            self.btn_over.pack_forget()
+        self._hide_welcome_controls()
         self.card.pack(fill="x", padx=36, pady=22, before=self.action)
         self.btn_stop.pack(side="left")
         self.pipe = stages.Pipeline(self, self.state, self.start_at)
@@ -571,11 +604,7 @@ class App(tk.Tk):
         if not self._dialog("Check the phone", "The phone must be activated and at the Home screen on iOS 15.8.8. "
                             "A temporary tool starts on it and only reads files; nothing is erased.", [("Cancel", False, False), ("Check", True, True)]):
             return
-        self.btn_main.pack_forget()
-        self.btn_chk.pack_forget()
-        if getattr(self, "bootbox", None):
-            self.bootbox.pack_forget()
-        self.btn_ver.pack_forget()
+        self._hide_welcome_controls()
         self.card.pack(fill="x", padx=36, pady=22, before=self.action)
         self.btn_stop.pack(side="left")
         self.step_lbl.config(text="CHECK")
@@ -583,13 +612,32 @@ class App(tk.Tk):
         self.pipe.start()
 
     def _boot_only(self):
-        self.btn_ver.pack_forget()
-        self.btn_main.pack_forget()
-        self.bootbox.pack_forget()
+        self._hide_welcome_controls()
         self.card.pack(fill="x", padx=36, pady=22, before=self.action)
         self.btn_stop.pack(side="left")
         self.step_lbl.config(text="BOOT MY PHONE")
         self.pipe = stages.BootOnly(self, self.state)
+        self.pipe.start()
+
+    def _update_phone(self):
+        if self.state.get("ios") == "7":
+            self._dialog("iOS 6 only", "In-place updates are only available for Skeuse (iOS 6.1.4).", [("OK", True, True)])
+            return
+        ver = self.skeuse_update_info["version"] if self.skeuse_update_info else "the latest release"
+        if not self._dialog(
+            "Update Skeuse without erasing",
+            f"This updates your iPhone SE to Skeuse {ver} in place.\n\n"
+            "•  Only Skeuse system files and the kernel are updated.\n"
+            "•  Your apps, photos, settings, activation, and Cydia tweaks are kept.\n"
+            "•  You'll be guided into DFU mode once to apply the update.",
+            [("Cancel", False, False), ("Update Skeuse", True, True)],
+        ):
+            return
+        self._hide_welcome_controls()
+        self.card.pack(fill="x", padx=36, pady=22, before=self.action)
+        self.btn_stop.pack(side="left")
+        self.step_lbl.config(text="UPDATE SKEUSE")
+        self.pipe = stages.UpdatePhone(self, self.state, self.skeuse_update_info)
         self.pipe.start()
 
     def _stop(self):
@@ -815,6 +863,26 @@ class App(tk.Tk):
             self.bar_lbl.config(text="")
             self.btn_stop.pack_forget()
             ttk.Button(self.action, text="Close", style="Accent.TButton", command=self.destroy).pack(side="left")
+        self._post(f)
+
+    def finished_update(self, version, booted=True):
+        def f():
+            self.skeuse_update_info = None
+            if getattr(self, "ver_lbl", None):
+                self.ver_lbl.config(text=f"Skeuse Manager {updater.VERSION}  ·  Phone: Skeuse {version}")
+            self.title_lbl.config(text=f"Skeuse updated to {version}")
+            msg = ("Your phone is starting up with the updated Skeuse system. Your apps, data, and settings were kept."
+                   if booted else
+                   "Skeuse has been updated on the phone without erasing your data. Now boot it from the computer that holds your boot files.")
+            self.sub_lbl.config(text=msg)
+            self.step_lbl.config(text="DONE")
+            self.bar.stop()
+            self.bar.config(mode="determinate", value=100)
+            self.bar_lbl.config(text="")
+            self.btn_stop.pack_forget()
+            self.btn_done = ttk.Button(self.action, text="Back", style="Accent.TButton",
+                                       command=lambda: (self.card.pack_forget(), self._welcome()))
+            self.btn_done.pack(side="left")
         self._post(f)
 
     def finished_check(self):

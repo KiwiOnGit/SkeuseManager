@@ -13,8 +13,11 @@ from .core import StepError
 VERSION = "1.1.3"
 REPO = "KiwiOnGit/SkeuseManager"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
+SKEUSE_REPO = "KiwiOnGit/Skeuse"
+SKEUSE_API = f"https://api.github.com/repos/{SKEUSE_REPO}/releases/latest"
 ASSET = "skeuse-manager.tar.gz"
 last_error = None  # why the last check() could not reach GitHub
+last_skeuse_error = None
 KEEP = ("data",)   # user files that an update never touches
 
 
@@ -65,6 +68,30 @@ def check():
     if not sha:
         return None   # never apply an update that cannot be verified
     return {"version": tag.lstrip("vV"), "url": assets[ASSET]["browser_download_url"], "sha256": sha, "notes": rel.get("body") or ""}
+
+
+def check_skeuse(current_version=None):
+    """Latest Skeuse OS release on GitHub, or None when up to date / offline."""
+    global last_skeuse_error
+    last_skeuse_error = None
+    try:
+        rel = json.loads(_get(SKEUSE_API))
+    except Exception as e:
+        last_skeuse_error = str(e)
+        return None
+    tag = rel.get("tag_name", "")
+    if not tag:
+        return None
+    if current_version and _vt(tag) <= _vt(current_version):
+        return None
+    assets = {a["name"]: a for a in rel.get("assets", [])}
+    if "release.json" not in assets:
+        return None
+    return {
+        "version": tag,
+        "url": f"https://github.com/{SKEUSE_REPO}/releases/download/{tag}/",
+        "notes": rel.get("body") or "",
+    }
 
 
 def apply(info, progress=None, cancel=None):
