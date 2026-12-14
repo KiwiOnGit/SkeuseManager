@@ -10,7 +10,7 @@ import urllib.request
 from . import core
 from .core import StepError
 
-VERSION = "1.1.4"
+VERSION = "1.1.5"
 REPO = "KiwiOnGit/SkeuseManager"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 SKEUSE_REPO = "KiwiOnGit/Skeuse"

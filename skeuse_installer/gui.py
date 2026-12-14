@@ -45,7 +45,8 @@ class Dialog(tk.Toplevel):
         row = tk.Frame(self.body, bg=CARD)
         row.pack(fill="x", pady=(22, 0))
         for i, (label, value, primary) in enumerate(reversed(items)):
-            b = ttk.Button(row, text=label, style="Accent.TButton" if primary else "Quiet.TButton",
+            style = "Danger.TButton" if primary == "danger" else ("Accent.TButton" if primary else "Quiet.TButton")
+            b = ttk.Button(row, text=label, style=style,
                            command=lambda v=value: self.done(v))
             b.pack(side="right", padx=(8, 0))
 
@@ -208,6 +209,9 @@ class App(tk.Tk):
         s.configure("Accent.TButton", background=ACCENT, foreground="white", borderwidth=0, focusthickness=0,
                     padding=(18, 9), font=_font(12, "bold"))
         s.map("Accent.TButton", background=[("active", "#2f6be0"), ("disabled", "#b9c6e6")])
+        s.configure("Danger.TButton", background=WARN, foreground="white", borderwidth=0, focusthickness=0,
+                    padding=(18, 9), font=_font(12, "bold"))
+        s.map("Danger.TButton", background=[("active", "#cc383d"), ("disabled", "#e8a5a7")])
         s.configure("Quiet.TButton", background="#e9ecf4", foreground=INK, borderwidth=0, focusthickness=0,
                     padding=(16, 9), font=_font(12))
         s.map("Quiet.TButton", background=[("active", "#dce1ee")])
@@ -312,13 +316,21 @@ class App(tk.Tk):
         tk.Label(pg, text="Which iOS version would you like?", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(36, 0))
         tk.Label(pg, text="Pick the version to put on your iPhone SE, or to start one you installed before.",
                  font=_font(13), bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=40, pady=(4, 22))
-        row = tk.Frame(pg, bg=BG)
+        row = self._picker_row = tk.Frame(pg, bg=BG)
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
-        self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
-        self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental: boots only, no activation yet.", "ios7.png", True)
-        tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
-                 justify="left").pack(side="left", padx=30, anchor="n", pady=40)
+        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
+        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. The phone can boot, but it isn't fully usable yet.", "ios7.png", True)
+        self._more_lbl = tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
+                                  justify="left")
+        self._refresh_picker()
+
+    def _refresh_picker(self):
+        self._ios7_card.pack_forget()
+        self._more_lbl.pack_forget()
+        if self.state.get("beta_images", False):
+            self._ios7_card.pack(side="left", anchor="n", padx=(0, 20))
+        self._more_lbl.pack(side="left", padx=30, anchor="n", pady=40)
 
     def _ios_card(self, row, ver, title, blurb, img, enabled):
         card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2" if enabled else "")
@@ -341,6 +353,7 @@ class App(tk.Tk):
             for w in (card,) + tuple(card.winfo_children()):
                 if not isinstance(w, ttk.Button):
                     w.bind("<Button-1>", lambda e: self._choose_ios(ver))
+        return card
 
     def _ios_text(self, s):
         return s.replace("iOS 6", "iOS 7") if self.state.get("ios") == "7" else s
@@ -375,6 +388,13 @@ class App(tk.Tk):
         self._hidden = []
 
     def _choose_ios(self, ver):
+        if ver == "7":
+            d = Dialog(self, "iOS 7 is an early beta", 460)
+            d.text("iOS 7 has extremely limited functionality, and booting at all is not even guaranteed.\n\n"
+                   "Only continue if you are testing and okay with restoring your phone again.")
+            d.buttons([("Back", False, False), ("Continue", True, "danger")])
+            if not d.show():
+                return
         self.state.set("ios", ver)
         self.title_lbl.config(text=f"Put iOS {ver} on your iPhone SE")
         self.picker.place_forget()
@@ -418,6 +438,13 @@ class App(tk.Tk):
 
         a = section("Apps")
         self.veteris_default = check(a, "veteris", "Install Veteris (an App Store workaround) during setup", True)
+        beta_v = tk.BooleanVar(value=bool(self.state.get("beta_images", False)))
+        def _toggle_beta():
+            self.state.set("beta_images", beta_v.get())
+            self._refresh_picker()
+        tk.Checkbutton(a, text="Enable beta images (shows early work-in-progress iOS versions like iOS 7)",
+                       variable=beta_v, bg=CARD, fg=INK, activebackground=CARD, anchor="w", font=_font(12),
+                       command=_toggle_beta).pack(fill="x")
 
         f = section("Files")
         tk.Label(f, text=core.DATA, font=_font(11), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
