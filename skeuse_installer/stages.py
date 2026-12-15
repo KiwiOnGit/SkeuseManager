@@ -53,6 +53,18 @@ def is_ios7(state):
 def skipped(state):
     return SKIPPED_IOS7 if is_ios7(state) else SKIPPED.get(state.get("mode"), set())
 
+ENHANCEMENTS = [
+    ("safari",   "Safari (Modern WebKit)",     "Built-in modern WebKit renderer (uncheck if using a third-party WebKit port)"),
+    ("weather",  "Weather Fix",                "Live weather via Open-Meteo"),
+    ("stocks",   "Stocks Fix",                 "Live stocks via Yahoo Finance"),
+    ("maps",     "Maps Fix",                   "Working Maps tiles and search"),
+    ("appstore", "App Store & Veteris Hooks",  "Fixes legacy App Store / Veteris compatibility"),
+    ("facetime", "FaceTime Fix",               "Renewed device certificate support for FaceTime"),
+    ("music",    "Music Cover Flow Fix",       "Prevents Cover Flow crashes in Music.app"),
+    ("ios7api",  "iOS 7 API Compatibility",    "Adds missing iOS 7 selectors for newer apps"),
+    ("tweaks",   "Cydia Substrate / Tweaks",   "Loads MobileSubstrate tweaks with crash-loop guard"),
+]
+
 ACTIVATION_INFO = [
     ("Activation", "activation",
      "Uses your phone's real activation from Apple.\n\n"
@@ -343,6 +355,8 @@ def step_finish(c):
                 c.state.set("veteris_done", True)
             except StepError as e:   # optional: never fail the install over it
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
+        if c.state.get("enhancements"):
+            phone.apply_enhancements(ssh, c.state.get("enhancements"), c.log)
         phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log)
         c.sub("ssh")
         _password_dialog(c, ssh)

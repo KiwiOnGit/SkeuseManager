@@ -43,6 +43,20 @@ def _legacy_rsa():
     T._key_info = dict(T._key_info, **{"ssh-rsa": LegacyRSA})
 
 
+def apply_enhancements(ssh, prefs, log):
+    """Write /private/var/mobile/Library/Preferences/com.skeuse.enhancements.plist with the user's enhancement toggles."""
+    if not prefs:
+        return
+    import plistlib
+    clean = {str(k): bool(v) for k, v in prefs.items()}
+    data = plistlib.dumps(clean, fmt=plistlib.FMT_BINARY)
+    path = "/private/var/mobile/Library/Preferences/com.skeuse.enhancements.plist"
+    ssh.run("mkdir -p /private/var/mobile/Library/Preferences && cat > " + path +
+            " && chown 501:501 " + path + " && chmod 644 " + path, stdin=data)
+    disabled = [k for k, v in clean.items() if not v]
+    log("Enhancement preferences written" + (f" (disabled: {', '.join(disabled)})" if disabled else " (all enabled)") + ".")
+
+
 # =============================================================== SSH to iOS 6
 class Ssh:
     def __init__(self, password=DEFAULT_SSH_PASSWORD, user="root"):

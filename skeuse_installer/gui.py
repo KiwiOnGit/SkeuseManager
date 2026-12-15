@@ -401,7 +401,11 @@ class App(tk.Tk):
             mode = self._activation_dialog(stages.ACTIVATION_INFO)
             if not mode:
                 return
+            enh = self._enhancements_dialog()
+            if enh is None:
+                return
             self.state.set("mode", mode)
+            self.state.set("enhancements", enh)
             self._mode_picked = True
         else:
             self._mode_picked = False
@@ -787,6 +791,28 @@ class App(tk.Tk):
             self._mode_picked = False
             return self.state.get("mode")
         return self._ask(self._activation_dialog, options)
+
+    def _enhancements_dialog(self):
+        d = Dialog(self, "Choose Skeuse enhancements", 560)
+        d.text("Choose which built-in Skeuse enhancements to enable on first boot.\n"
+               "You can toggle any of these later on the phone in Settings → Skeuse.")
+        saved = self.state.get("enhancements") or {}
+        vars_map = {}
+        box = tk.Frame(d.body, bg=CARD)
+        box.pack(fill="x", pady=(6, 8))
+        for key, label, desc in stages.ENHANCEMENTS:
+            v = tk.BooleanVar(value=bool(saved.get(key, True)))
+            vars_map[key] = v
+            row = tk.Frame(box, bg=CARD)
+            row.pack(fill="x", pady=2)
+            tk.Checkbutton(row, text=label, variable=v, bg=CARD, fg=INK, activebackground=CARD,
+                           font=_font(12, "bold"), anchor="w").pack(anchor="w")
+            tk.Label(row, text="    " + desc, font=_font(10), bg=CARD, fg=MUTED,
+                     anchor="w", justify="left", wraplength=500).pack(anchor="w")
+        d.buttons([("Back", False, False), ("Continue", True, True)])
+        if not d.show():
+            return None
+        return {k: v.get() for k, v in vars_map.items()}
 
     def _activation_dialog(self, options):
         d = Dialog(self, "How should the phone be activated?", 720)
