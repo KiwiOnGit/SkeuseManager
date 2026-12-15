@@ -41,7 +41,8 @@ def main():
     rd.connect()
     out = os.path.join(core.REPO, "work", "logs", "pull_" + time.strftime("%H%M%S"))
     os.makedirs(out, exist_ok=True)
-    rd.run("mkdir -p /mnt1 /mnt2; /sbin/mount_hfs -o rdonly /dev/disk0s1s1 /mnt1 2>&1; /sbin/mount_hfs -o rdonly /dev/disk0s1s2 /mnt2 2>&1")
+    rd.run("mkdir -p /mnt1 /mnt2; /sbin/mount_hfs -o rdonly /dev/disk0s1s1 /mnt1 2>&1 || /sbin/mount_hfs /dev/disk0s1s1 /mnt1 2>&1; "
+           "/sbin/mount_hfs -o rdonly /dev/disk0s1s2 /mnt2 2>&1 || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1")
     _, ls = rd.run("ls -la /mnt2 /mnt2/log /mnt2/mobile/Library/Logs /mnt2/mobile/Library/Logs/CrashReporter /mnt2/logs 2>&1")
     open(os.path.join(out, "ls.txt"), "w").write(ls)
     _, tarb = rd.run("cd /mnt2 && find log logs mobile/Library/Logs root/Library/Logs wireless/Library/Logs -type f -size -3000k 2>/dev/null "
