@@ -214,7 +214,9 @@ class Restorer:
             self.ensure_dfu()
             args = ["-TP", pte]
             if skeuse:
-                args += ["-K", c.kpf_noop, "-V", "-e", BOOTARGS_SKEUSE + (" -v" if c.state.get("ios") == "7" else "")]
+                # Never pass -V alongside -e: turdusra1n does snprintf(buf, 0x100, "%s -v", buf) (UB),
+                # which on Linux glibc wipes buf to " -v" and drops all extra boot args (#15).
+                args += ["-K", c.kpf_noop, "-e", BOOTARGS_SKEUSE + " -v"]
             rc, lines = self._run("turdusra1n", args, timeout=300)
             if rc != 0:
                 raise StepError("The phone did not start. Unplug it, then try this step again.\n" + "\n".join(lines[-3:]))
