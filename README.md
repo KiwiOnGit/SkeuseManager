@@ -32,3 +32,8 @@ Fetched on first run into `data/`:
 
 - Setup erases the phone, backup any data important to you on it.
 - GPL-2.0-or-later. To cut a release: bump `VERSION` in `skeuse_installer/updater.py`, run `./make_release.sh`, and attach `skeuse-manager.tar.gz` and its `.sha256` to a GitHub release.
+
+## Credits
+
+- **[KiwiOnGit](https://github.com/KiwiOnGit)** — Maintainer
+- **[TJDownchurch](https://github.com/TJDownchurch)** — Contributor (PR #14: `/bin/launchctl` boot-args gate patch, `sshd` host key generation, and iOS 15 SSH ramdisk `mount_hfs` fix)

@@ -15,7 +15,7 @@ KIT_URL = "https://github.com/LukeZGD/Legacy-iOS-Kit/archive/refs/heads/main.tar
 KIT_DIR = os.path.join(core.DATA, "legacy-ios-kit")
 SSH_PORT = 6414  # the kit's iproxy port
 DUMP_DIR = os.path.join(core.RECORDS_DIR, "dump")
-NEED_CMDS = ["curl", "xxd", "zip", "unzip", "bash"]
+NEED_CMDS = ["curl", "git", "xxd", "zip", "unzip", "ssh", "bash"]
 SEARCH = ("/mnt2/mobile/Library /mnt2/mobile/Media/iTunes_Control /mnt2/root/Library "
           "/mnt2/containers/Data/System /mnt2/db /mnt2/wireless/Library/Preferences")
 WANT = r"-name IC-Info.sisv -o -name 'activation_record*.plist' -o -name 'wildcard_record*.plist' -o -name data_ark.plist -o -name 'device_*_key.pem' -o -name com.apple.commcenter.device_specific_nobackup.plist"
@@ -40,6 +40,9 @@ def _patch_kit(d):
         # Never run its sudo udev rule setup (Skeuse Manager installs its own udev rule via pkexec)
         ('install_udev_rules() {\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"',
          'install_udev_rules() {\n    return\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"'),
+        # Never block on interactive sudo package installs inside Skeuse Manager
+        ('install_depends() {\n    rm -f "../saved/firstrun"',
+         'install_depends() {\n    if [[ $skeuse_dfu_only == 1 ]]; then\n        error "Missing required system tools. Install curl, git, xxd, zip, unzip, openssh-client, and usbmuxd, then try again."\n    fi\n    rm -f "../saved/firstrun"'),
         # Skeuse Manager always puts the iPhone SE in DFU before launching restore.sh; skip Normal-mode
         # ideviceinfo detection so another connected device (or a Skeuse-booted SE spoofing iPhone5,2) is never picked.
         ('    else\n        log "Finding device in Normal mode..."',
@@ -105,8 +108,17 @@ class Ramdisk:
     def boot(self, restorer):
         """Pwned DFU -> SSH ramdisk running; returns when root@127.0.0.1:6414 answers."""
         c = self.c
+        missing = [cmd for cmd in NEED_CMDS if not core.which(cmd)]
+        if missing:
+            raise StepError("These required tools are missing on this computer: " + ", ".join(missing) +
+                            ".\nInstall them with your system's package manager (e.g. sudo apt install -y " +
+                            " ".join("openssh-client" if x == "ssh" else x for x in missing) + "), then try again.")
         if core.IS_LINUX and not restore.has_udev_rule():
             raise StepError("USB_PERMISSION")
+        if core.IS_LINUX and not (os.path.exists("/var/run/usbmuxd") or os.path.exists("/run/usbmuxd")):
+            raise StepError("usbmuxd is not running, so the computer cannot talk to the ramdisk over USB.\n\n"
+                            "Start it in a terminal with:\n  sudo systemctl start usbmuxd\n\n"
+                            "Then unplug and replug the cable and try again.")
         d = install_kit(lambda a, b, r: c.progress(int(a * 100 / b) if b else None, f"Ramdisk tool  {a / 1e6:,.0f} MB"), c.cancel)
         c.sub("rd_dfu")
         restorer.ensure_dfu()
