@@ -420,7 +420,7 @@ class Ramdisk:
                 "ls -lt /mnt2/mobile/Library/Logs/CrashReporter /mnt2/mobile/Library/Logs/CrashReporter/Panics /mnt2/logs 2>&1 | head -n 60; "
                 "for f in $(ls -t /mnt2/mobile/Library/Logs/CrashReporter/* /mnt2/mobile/Library/Logs/CrashReporter/Panics/* 2>/dev/null | head -n 6); do "
                 "  [ -f \"$f\" ] || continue; "
-                "  echo \"--- $f ---\"; head -n 120 \"$f\" 2>&1; "
+                "  echo \"--- $f ---\"; head -n 220 \"$f\" 2>&1; "
                 "done", timeout=60)
         c.progress(95, "Unmounting volumes...")
         self.run("umount /mnt1 /mnt2 2>/dev/null; sync", timeout=30)
