@@ -311,6 +311,50 @@ class Ramdisk:
         if "UMOUNT=0" not in out:
             raise StepError("The data volume did not unmount cleanly.")
 
+    def _put(self, path, data):
+        """Write bytes to a ramdisk path and read them back; True when they match."""
+        ch = self.ssh.open_session()
+        ch.settimeout(120)
+        ch.exec_command(f"cat > '{path}'")
+        ch.sendall(data)
+        ch.shutdown_write()
+        ch.recv_exit_status()
+        _, back = self.run(f"cat '{path}'", raw=True)
+        return back == data
+
+    def fix_ios6_system(self):
+        """launchctl + sshd host key fixes on the iOS 6 system volume (see ios6_fixes.py). Never fatal: logs and moves on."""
+        from . import ios6_fixes as fx
+        c = self.c
+        c.progress(None, "Fixing the system volume...")
+        rc, out = self.run("mkdir -p /mnt1; mount | grep -q ' on /mnt1 ' || /sbin/mount_hfs /dev/disk0s1s1 /mnt1 2>&1; mount | grep ' on /mnt1 '", timeout=60)
+        if "/mnt1" not in out:
+            c.log("system volume fixes skipped: could not mount the system volume: " + out.strip())
+            return
+        try:
+            _, data = self.run(f"cat {fx.LAUNCHCTL}", raw=True)
+            new, msg = fx.patch_launchctl(data) if data else (None, "no launchctl on the system volume")
+            if new:
+                tmp = fx.LAUNCHCTL + ".skeuse_tmp"
+                if self._put(tmp, new):
+                    _, o = self.run(f"[ -f {fx.LAUNCHCTL_ORIG} ] || cp -p {fx.LAUNCHCTL} {fx.LAUNCHCTL_ORIG}; "
+                                    f"chown 0:0 {tmp} && chmod 555 {tmp} && mv -f {tmp} {fx.LAUNCHCTL} && echo LC_OK")
+                    msg = msg if "LC_OK" in o else "launchctl patch could not be installed: " + o.strip()
+                else:
+                    self.run(f"rm -f {tmp}")
+                    msg = "launchctl patch upload did not verify; left unchanged"
+            c.log(msg)
+            _, o = self.run(f"ls {fx.SSH_DIR}/ssh_host_rsa_key 2>/dev/null")
+            if "ssh_host_rsa_key" not in o:
+                key, pub = fx.make_host_key()
+                self.run(f"mkdir -p {fx.SSH_DIR}")
+                ok = self._put(f"{fx.SSH_DIR}/ssh_host_rsa_key", key) and self._put(f"{fx.SSH_DIR}/ssh_host_rsa_key.pub", pub)
+                self.run(f"cd {fx.SSH_DIR} && chown 0:0 ssh_host_rsa_key ssh_host_rsa_key.pub && chmod 600 ssh_host_rsa_key && chmod 644 ssh_host_rsa_key.pub")
+                c.log("sshd host key created" if ok else "sshd host key upload did not verify")
+        finally:
+            _, o = self.run("sync; umount /mnt1; echo UMOUNT=$?", timeout=120)
+            c.log(o.strip())
+
     def collect_debug_report(self):
         """Read-only diagnostic dump of NVRAM, rootfs, SEP loader, system/crash logs, and activation presence."""
         c = self.c
@@ -327,8 +371,9 @@ class Ramdisk:
         run_sec("MOUNT VOLUMES (READ-ONLY)",
                 "mkdir -p /mnt1 /mnt2; "
                 "mount | grep mnt || true; "
-                "/sbin/mount_hfs -o rdonly /dev/disk0s1s1 /mnt1 2>&1; "
-                "/sbin/mount_hfs -o rdonly /dev/disk0s1s2 /mnt2 2>&1; "
+                # the iOS 15 ramdisk's mount_hfs rejects "-o rdonly" ("Invalid argument"): fall back to a plain mount
+                "/sbin/mount_hfs -o rdonly /dev/disk0s1s1 /mnt1 2>&1 || /sbin/mount_hfs /dev/disk0s1s1 /mnt1 2>&1; "
+                "/sbin/mount_hfs -o rdonly /dev/disk0s1s2 /mnt2 2>&1 || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1; "
                 "df -h /mnt1 /mnt2 2>&1; mount 2>&1")
         c.progress(30, "Checking rootfs and SEP firmware...")
         run_sec("ROOTFS CHECKS (/mnt1)",

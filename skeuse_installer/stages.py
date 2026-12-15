@@ -274,6 +274,8 @@ def step_ios6(c):
         rd.boot(r)
         rd.connect()
         rd.recreate_var(data_tar)
+        if not ios7:
+            rd.fix_ios6_system()
         rd.reboot()  # clean reboot: a hard reset loses the ramdisk's writes
         c.state.set("var_fixed", True)
         time.sleep(5)
