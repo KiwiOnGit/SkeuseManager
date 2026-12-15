@@ -80,6 +80,8 @@ class Restorer:
 
     # -------------------------------------------------------------- DFU
     def ensure_dfu(self):
+        if core.IS_LINUX and not has_udev_rule():
+            raise StepError("USB_PERMISSION")
         for _ in range(12):  # the phone drops off USB for a moment between steps; give it time before asking
             if core.device_mode() in ("dfu", "pwned-dfu"):
                 return

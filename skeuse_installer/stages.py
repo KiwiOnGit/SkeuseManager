@@ -420,7 +420,19 @@ class BootOnly(Pipeline):
             self.ui.headline("Starting Skeuse", "Booting the phone.")
             _ensure_tools(c)
             c.subs([s for s in RESTORE_SUBS if s[0] in ("boot",)])
-            restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)
+            while True:
+                try:
+                    restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)
+                    break
+                except StepError as e:
+                    if str(e) == "USB_PERMISSION":
+                        if self.ui.confirm("USB permission needed",
+                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
+                                           "Your system will ask for your password.", "Allow"):
+                            restore.install_udev_rule()
+                            continue
+                        raise Cancelled()
+                    raise
             self.ui.set_subs(None, "done")
             self.ui.finished()
         except Cancelled:
