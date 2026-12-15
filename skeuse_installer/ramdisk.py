@@ -40,6 +40,10 @@ def _patch_kit(d):
         # Never run its sudo udev rule setup (Skeuse Manager installs its own udev rule via pkexec)
         ('install_udev_rules() {\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"',
          'install_udev_rules() {\n    return\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"'),
+        # Skeuse Manager always puts the iPhone SE in DFU before launching restore.sh; skip Normal-mode
+        # ideviceinfo detection so another connected device (or a Skeuse-booted SE spoofing iPhone5,2) is never picked.
+        ('    else\n        log "Finding device in Normal mode..."',
+         '    elif [[ $skeuse_dfu_only == 1 ]]; then\n        log "Skipping Normal mode check (DFU mode)..."\n    else\n        log "Finding device in Normal mode..."'),
     ]
     for old, new in patches:
         if new in src:
@@ -138,7 +142,7 @@ class Ramdisk:
 
         cmd = ["bash", os.path.join(d, "restore.sh")] + _flags()
         c.log("$ restore.sh --sshrd ...")
-        env = dict(os.environ, TERM="xterm", device_rd_build=RD_BUILD)  # same SEP generation as the 15.8.8 SEP turdus installs
+        env = dict(os.environ, TERM="xterm", device_rd_build=RD_BUILD, skeuse_dfu_only="1")  # same SEP generation as the 15.8.8 SEP turdus installs
         self.proc = Proc(cmd, cwd=d, env=env, on_line=c.log, cancel=c.cancel)
         import threading
         res = {}
