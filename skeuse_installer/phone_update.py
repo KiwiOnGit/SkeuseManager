@@ -673,6 +673,7 @@ def update_phone(c, release_info=None):
         if "UMOUNT=0" not in out:
             raise StepError("The system partition did not unmount cleanly.")
         mounted = False
+        rd.fix_ios6_system()
     finally:
         if mounted:
             try:
