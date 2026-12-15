@@ -8,7 +8,7 @@ import re
 import tarfile
 import time
 
-from . import core
+from . import core, restore
 from .core import Proc, StepError
 
 KIT_URL = "https://github.com/LukeZGD/Legacy-iOS-Kit/archive/refs/heads/main.tar.gz"
@@ -101,6 +101,8 @@ class Ramdisk:
     def boot(self, restorer):
         """Pwned DFU -> SSH ramdisk running; returns when root@127.0.0.1:6414 answers."""
         c = self.c
+        if core.IS_LINUX and not restore.has_udev_rule():
+            raise StepError("USB_PERMISSION")
         d = install_kit(lambda a, b, r: c.progress(int(a * 100 / b) if b else None, f"Ramdisk tool  {a / 1e6:,.0f} MB"), c.cancel)
         c.sub("rd_dfu")
         restorer.ensure_dfu()
@@ -299,10 +301,69 @@ class Ramdisk:
         if b"TAR_RC=0" not in out:
             raise StepError("Writing the data volume failed.")
         rc, out = self.run("mkdir -p /mnt2/wireless/baseband_data && chown 25:25 /mnt2/wireless/baseband_data && chmod 755 /mnt2/wireless/baseband_data; "
+                           "nvram -d obliteration 2>/dev/null; nvram -d boot-command 2>/dev/null; "
                            "ls -ln /mnt2 | head -30; sync; umount /mnt2; echo UMOUNT=$?", timeout=120)
         c.log(out.strip())
         if "UMOUNT=0" not in out:
             raise StepError("The data volume did not unmount cleanly.")
+
+    def collect_debug_report(self):
+        """Read-only diagnostic dump of NVRAM, rootfs, SEP loader, system/crash logs, and activation presence."""
+        c = self.c
+        c.sub("rd_dump")
+        c.progress(10, "Mounting phone volumes (read-only)...")
+        sections = []
+
+        def run_sec(title, cmd, timeout=45):
+            rc, out = self.run(cmd, timeout=timeout)
+            sections.append(f"=== {title} (rc={rc}) ===\n{out.strip()}\n")
+
+        run_sec("RAMDISK SYSTEM & NVRAM",
+                "uname -a; echo '--- nvram -p ---'; nvram -p 2>&1; echo '--- disks ---'; ls -la /dev/disk0* 2>&1")
+        run_sec("MOUNT VOLUMES (READ-ONLY)",
+                "mkdir -p /mnt1 /mnt2; "
+                "mount | grep mnt || true; "
+                "/sbin/mount_hfs -o rdonly /dev/disk0s1s1 /mnt1 2>&1; "
+                "/sbin/mount_hfs -o rdonly /dev/disk0s1s2 /mnt2 2>&1; "
+                "df -h /mnt1 /mnt2 2>&1; mount 2>&1")
+        c.progress(30, "Checking rootfs and SEP firmware...")
+        run_sec("ROOTFS CHECKS (/mnt1)",
+                "cat /mnt1/etc/skeuse_release 2>/dev/null || echo '(no /etc/skeuse_release)'; "
+                "echo '--- fstab ---'; cat /mnt1/private/etc/fstab 2>&1; "
+                "echo '--- sep-firmware ---'; ls -la /mnt1/usr/standalone/firmware/ 2>&1; "
+                "echo '--- skeuse binaries ---'; ls -la /mnt1/usr/libexec/skeuse* /mnt1/usr/lib/libSkeuSE* 2>&1; "
+                "echo '--- skeuse launchdaemons ---'; ls -la /mnt1/System/Library/LaunchDaemons/com.skeuse* /mnt1/System/Library/SkeuSELaunchDaemons/ 2>&1; "
+                "echo '--- dyld cache ---'; ls -la /mnt1/System/Library/Caches/com.apple.dyld/ 2>&1")
+        c.progress(50, "Checking /var, keybags, and activation presence...")
+        run_sec("DATA VOLUME & ACTIVATION PRESENCE (/mnt2)",
+                "ls -la /mnt2 2>&1; "
+                "echo '--- /mnt2/keybags ---'; ls -la /mnt2/keybags 2>&1; "
+                "echo '--- /mnt2/log ---'; ls -la /mnt2/log 2>&1; "
+                "echo '--- activation files (presence only) ---'; "
+                "ls -la /mnt2/root/Library/Lockdown/activation_records/ "
+                "/mnt2/mobile/Library/FairPlay/iTunes_Control/iTunes/IC-Info.sisv "
+                "/mnt2/wireless/Library/Preferences/com.apple.commcenter* 2>&1")
+        c.progress(65, "Reading SEP loader and system logs...")
+        run_sec("SKEUSE SEP LOADER LOG (/mnt2/log/skeuse_seploader.log)",
+                "cat /mnt2/log/skeuse_seploader.log 2>&1")
+        run_sec("OTHER /mnt2/log FILES (tail 80 each)",
+                "for f in /mnt2/log/*; do "
+                "  [ -f \"$f\" ] || continue; "
+                "  [ \"$(basename \"$f\")\" = 'skeuse_seploader.log' ] && continue; "
+                "  echo \"--- $f ---\"; tail -n 80 \"$f\" 2>&1; "
+                "done")
+        run_sec("APPLESUPPORT GENERAL.LOG (tail 150)",
+                "tail -n 150 /mnt2/mobile/Library/Logs/AppleSupport/general.log 2>&1")
+        c.progress(85, "Reading recent CrashReporter and panic logs...")
+        run_sec("CRASHREPORTER & PANICS",
+                "ls -lt /mnt2/mobile/Library/Logs/CrashReporter /mnt2/mobile/Library/Logs/CrashReporter/Panics /mnt2/logs 2>&1 | head -n 60; "
+                "for f in $(ls -t /mnt2/mobile/Library/Logs/CrashReporter/* /mnt2/mobile/Library/Logs/CrashReporter/Panics/* 2>/dev/null | head -n 6); do "
+                "  [ -f \"$f\" ] || continue; "
+                "  echo \"--- $f ---\"; head -n 120 \"$f\" 2>&1; "
+                "done", timeout=60)
+        c.progress(95, "Unmounting volumes...")
+        self.run("umount /mnt1 /mnt2 2>/dev/null; sync", timeout=30)
+        return "\n".join(sections)
 
     def reboot(self):
         try:

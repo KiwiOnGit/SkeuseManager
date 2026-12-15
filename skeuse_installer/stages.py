@@ -384,7 +384,11 @@ class Pipeline(threading.Thread):
                         if self.ui.confirm("USB permission needed",
                                            "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
                                            "Your system will ask for your password.", "Allow"):
-                            restore.install_udev_rule()
+                            if not restore.install_udev_rule():
+                                self.ui.say("USB permission not installed",
+                                            "Could not install the udev rule automatically. Unplug and replug the phone, "
+                                            "or run:\n\nsudo sh -c 'echo '\''SUBSYSTEM==\"usb\", ATTR{idVendor}==\"05ac\", MODE=\"0666\", TAG+=\"uaccess\"'\'' "
+                                            "> /etc/udev/rules.d/39-skeuse-apple-dfu.rules && udevadm control --reload-rules && udevadm trigger'")
                             continue
                         raise Cancelled()
                     if not self.ui.confirm("Something went wrong", msg, "Try again", cancel_label="Stop"):
@@ -464,6 +468,126 @@ class CheckKey(Pipeline):
         except Exception:
             self.ui.log("ERROR: " + traceback.format_exc())
             self.ui.fatal("The check failed.")
+
+
+DEBUG_SUBS = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_dump", "Collect logs and system checks")]
+
+
+def _host_debug_info(state):
+    """Collect local host, SkeuseManager, IPSW manifest, and recent host log summary."""
+    import glob
+    import platform
+    import plistlib
+    import zipfile
+    from . import updater
+
+    lines = [
+        f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"Skeuse Manager: {updater.VERSION}",
+        f"Target Skeuse Release: {build.RELEASE} (BUILD_REV={build.BUILD_REV}, PURE={build.PURE})",
+        f"Host OS: {platform.platform()} ({platform.machine()})",
+        f"Python: {platform.python_version()}",
+        f"Data dir: {core.DATA}",
+    ]
+    if core.IS_LINUX:
+        try:
+            osrel = open("/etc/os-release").read().strip()
+            pretty = next((l for l in osrel.splitlines() if l.startswith("PRETTY_NAME=")), "")
+            if pretty:
+                distro = pretty.split("=", 1)[1].strip('"')
+                lines.append(f"Linux Distro: {distro}")
+        except OSError:
+            pass
+        lines.append("udev rules present: " + str([p for p in restore.UDEV_RULE_PATHS if os.path.exists(p)]))
+    lines.append("\n--- state.json ---")
+    for k in sorted(state.d):
+        lines.append(f"  {k}: {state.d[k]}")
+    lines.append("\n--- Built IPSW ---")
+    if os.path.exists(build.OUT_IPSW):
+        rev = open(build.REV_FILE).read().strip() if os.path.exists(build.REV_FILE) else "(no .rev)"
+        lines.append(f"  path: {build.OUT_IPSW} ({os.path.getsize(build.OUT_IPSW):,} bytes, rev={rev})")
+        try:
+            with zipfile.ZipFile(build.OUT_IPSW) as z:
+                bm = plistlib.loads(z.read("BuildManifest.plist"))
+                for idx, bi in enumerate(bm.get("BuildIdentities", [])):
+                    info = bi.get("Info", {})
+                    mf = bi.get("Manifest", {})
+                    kc = mf.get("KernelCache", {}).get("Info", {}).get("Path")
+                    rk = mf.get("RestoreKernelCache", {}).get("Info", {}).get("Path")
+                    lines.append(f"  identity[{idx}] {info.get('DeviceClass')} {info.get('RestoreBehavior')}: KernelCache={kc} RestoreKernel={rk}")
+        except Exception as e:
+            lines.append(f"  BuildManifest inspect error: {e}")
+    else:
+        lines.append("  (no built IPSW present)")
+    lines.append("\n--- Recent SkeuseManager host logs (tail 120 of newest 2) ---")
+    host_logs = sorted(
+        [p for p in glob.glob(os.path.join(core.LOG_DIR, "*.log"))],
+        key=os.path.getmtime,
+        reverse=True,
+    )[:2]
+    for lp in host_logs:
+        try:
+            tail = open(lp, errors="replace").read().splitlines()[-120:]
+            lines.append(f"\n[{os.path.basename(lp)}]\n" + "\n".join(tail))
+        except OSError as e:
+            lines.append(f"\n[{os.path.basename(lp)}] read error: {e}")
+    return "=== HOST & SKEUSE MANAGER INFO ===\n" + "\n".join(lines) + "\n"
+
+
+class DebugReport(Pipeline):
+    """Boot SSH ramdisk, inspect the phone read-only, and save host + phone diagnostics into one shareable file."""
+
+    def __init__(self, ui, state):
+        super().__init__(ui, state, 0)
+
+    def run(self):
+        self.ui.begin_run("debug")
+        try:
+            c = self.ctx
+            self.ui.headline("Collecting debug report", "Booting into the SSH ramdisk to gather logs (read-only).")
+            _ensure_tools(c)
+            c.subs(DEBUG_SUBS)
+            rd = ramdisk.Ramdisk(c)
+            r = restore.Restorer(c)
+            while True:
+                try:
+                    rd.boot(r)
+                    break
+                except StepError as e:
+                    if str(e) == "USB_PERMISSION":
+                        if self.ui.confirm("USB permission needed",
+                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
+                                           "Your system will ask for your password.", "Allow"):
+                            if not restore.install_udev_rule():
+                                self.ui.say("USB permission not installed",
+                                            "Could not install the udev rule automatically. Unplug and replug the phone, "
+                                            "or run:\n\nsudo sh -c 'echo '\''SUBSYSTEM==\"usb\", ATTR{idVendor}==\"05ac\", MODE=\"0666\", TAG+=\"uaccess\"'\'' "
+                                            "> /etc/udev/rules.d/39-skeuse-apple-dfu.rules && udevadm control --reload-rules && udevadm trigger'")
+                            continue
+                        raise Cancelled()
+                    raise
+            phone_report = ""
+            try:
+                rd.connect()
+                phone_report = rd.collect_debug_report()
+            finally:
+                rd.reboot()
+            host_report = _host_debug_info(self.state)
+            os.makedirs(core.LOG_DIR, exist_ok=True)
+            out_path = os.path.join(core.LOG_DIR, time.strftime("skeuse-debug-%Y%m%d-%H%M%S.txt"))
+            with open(out_path, "w", encoding="utf-8", errors="replace") as f:
+                f.write(host_report + "\n" + phone_report)
+            c.log(f"Debug report saved: {out_path}")
+            self.ui.set_subs(None, "done")
+            self.ui.finished_debug(out_path)
+        except Cancelled:
+            self.ui.stopped()
+        except StepError as e:
+            self.ui.log(f"DEBUG REPORT ERROR: {e}\n{traceback.format_exc()}")
+            self.ui.fatal(str(e))
+        except Exception as e:
+            self.ui.log("ERROR: " + traceback.format_exc())
+            self.ui.fatal(str(e))
 
 
 class UpdatePhone(Pipeline):

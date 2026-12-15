@@ -15,6 +15,15 @@ BOOTARGS_SKEUSE = "debug=0x14e wdt=-1 amfi_get_out_of_my_way=1 cs_enforcement_di
 USB_DENIED = re.compile(r"permission denied|LIBUSB_ERROR_ACCESS|Insufficient permissions|not permitted", re.I)
 
 UDEV_RULE = 'SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", MODE="0666", TAG+="uaccess"\n'
+UDEV_RULE_PATHS = (
+    "/etc/udev/rules.d/39-skeuse-apple-dfu.rules",
+    "/etc/udev/rules.d/99-libirecovery.rules",
+)
+
+
+def has_udev_rule():
+    """Linux only: True if a udev rule already grants user access to Apple DFU/Recovery USB devices."""
+    return any(os.path.exists(p) for p in UDEV_RULE_PATHS)
 
 
 def install_udev_rule():

@@ -469,6 +469,14 @@ class App(tk.Tk):
         r.pack(fill="x", pady=(8, 0))
         ttk.Button(r, text="Open data folder", style="Quiet.TButton", command=lambda: self._open(core.DATA)).pack(side="left")
         ttk.Button(r, text="Open logs", style="Quiet.TButton", command=lambda: self._open(core.LOG_DIR)).pack(side="left", padx=10)
+
+        dbg = section("Debug")
+        tk.Label(dbg, text="Guides you into DFU mode, boots the SSH ramdisk (read-only), checks NVRAM, SEP, and crash logs, "
+                          "and saves everything into one file to share on GitHub.",
+                 font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=780).pack(fill="x")
+        r = tk.Frame(dbg, bg=CARD)
+        r.pack(fill="x", pady=(8, 0))
+        ttk.Button(r, text="Collect debug report", style="Quiet.TButton", command=self._collect_debug).pack(side="left")
         self.settings.place_forget()
 
     def _open(self, path):
@@ -661,6 +669,19 @@ class App(tk.Tk):
         self.btn_stop.pack(side="left")
         self.step_lbl.config(text="BOOT MY PHONE")
         self.pipe = stages.BootOnly(self, self.state)
+        self.pipe.start()
+
+    def _collect_debug(self):
+        if self._busy():
+            return
+        self.settings.place_forget()
+        self.picker.place_forget()
+        self._restore_main()
+        self._hide_welcome_controls()
+        self.card.pack(fill="x", padx=36, pady=22, before=self.action)
+        self.btn_stop.pack(side="left")
+        self.step_lbl.config(text="DEBUG REPORT")
+        self.pipe = stages.DebugReport(self, self.state)
         self.pipe.start()
 
     def _update_phone(self):
@@ -939,6 +960,23 @@ class App(tk.Tk):
             self.btn_stop.pack_forget()
             self.card.pack_forget()
             self._welcome()
+        self._post(f)
+
+    def finished_debug(self, report_path):
+        def f():
+            self.bar.stop()
+            self.btn_stop.pack_forget()
+            self.card.pack_forget()
+            open_dir = self._dialog(
+                "Debug report saved",
+                f"Saved all host and phone diagnostics to one file:\n\n{report_path}\n\n"
+                "Attach this file to your GitHub issue so we can inspect it.",
+                [("Done", False, False), ("Open folder", True, True)],
+            )
+            if open_dir:
+                self._open(os.path.dirname(report_path))
+            self._welcome()
+            self._show_picker()
         self._post(f)
 
     def stopped(self):

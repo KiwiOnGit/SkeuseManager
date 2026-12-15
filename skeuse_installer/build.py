@@ -164,25 +164,31 @@ def _kernel_im4p(delta, kc_stock, dest, log, cancel):
     """Skeuse kernel (AMFI + camera + absinthed AES fix) as the IM4P the IPSW carries."""
     tools = os.path.join(R, "tools")
     body0, extra = os.path.join(WORK, "kernel.stock.raw"), os.path.join(WORK, "kernel.extra")
-    p = Proc([sys.executable, "-m", "pyimg4", "im4p", "extract", "-i", kc_stock, "-o", body0, "--extra", extra], env=env(), on_line=log, cancel=cancel)
-    if p.wait(timeout=600) != 0:
-        raise StepError("Could not read the iOS 10.2.1 kernel.\n" + "\n".join(p.lines[-4:]))
-    raw = os.path.join(WORK, "kernel.skeuse.raw")
-    p = Proc([sys.executable, os.path.join(tools, "overlay.py"), "kernel-apply", "--stock", body0, "--delta", delta, "--out", raw],
-             env=env(), on_line=log, cancel=cancel)
-    if p.wait(timeout=600) != 0:
-        raise StepError("Could not patch the kernel.\n" + "\n".join(p.lines[-4:]))
-    data, ex = open(raw, "rb").read(), open(extra, "rb").read()
-    if data[-len(ex):] != ex:
-        raise StepError("The patched kernel does not end with the expected blob; refusing to pack it.")
-    body = os.path.join(WORK, "kernel_body.raw")
-    with open(body, "wb") as f:
-        f.write(data[:-len(ex)])
-    cmd = [sys.executable, "-m", "pyimg4", "im4p", "create", "-i", body, "-o", dest, "-f", "krnl",
-           "-d", "KernelCacheBuilder-1162.30.1", "--lzss", "--extra", extra]
-    p = Proc(cmd, env=env(), on_line=log, cancel=cancel)
-    if p.wait(timeout=600) != 0 or not os.path.exists(dest):
-        raise StepError("Could not package the kernel.\n" + "\n".join(p.lines[-4:]))
+    raw, body = os.path.join(WORK, "kernel.skeuse.raw"), os.path.join(WORK, "kernel_body.raw")
+    try:
+        p = Proc([sys.executable, "-m", "pyimg4", "im4p", "extract", "-i", kc_stock, "-o", body0, "--extra", extra], env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=600) != 0:
+            raise StepError("Could not read the iOS 10.2.1 kernel.\n" + "\n".join(p.lines[-4:]))
+        p = Proc([sys.executable, os.path.join(tools, "overlay.py"), "kernel-apply", "--stock", body0, "--delta", delta, "--out", raw],
+                 env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=600) != 0:
+            raise StepError("Could not patch the kernel.\n" + "\n".join(p.lines[-4:]))
+        data, ex = open(raw, "rb").read(), open(extra, "rb").read()
+        if data[-len(ex):] != ex:
+            raise StepError("The patched kernel does not end with the expected blob; refusing to pack it.")
+        with open(body, "wb") as f:
+            f.write(data[:-len(ex)])
+        cmd = [sys.executable, "-m", "pyimg4", "im4p", "create", "-i", body, "-o", dest, "-f", "krnl",
+               "-d", "KernelCacheBuilder-1162.30.1", "--lzss", "--extra", extra]
+        p = Proc(cmd, env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=600) != 0 or not os.path.exists(dest):
+            raise StepError("Could not package the kernel.\n" + "\n".join(p.lines[-4:]))
+    finally:
+        for tmp in (body0, extra, raw, body):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def build(ipsw10, ipsw6, log, step, cancel, progress=None):
