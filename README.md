@@ -1,6 +1,6 @@
 # Skeuse Manager
 
-Set up and boot **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** — legacy iOS versions on hardware that was never meant to run them. Currently supports **iOS 6.1.4** and **iOS 7.1.2** on the **iPhone SE (1st generation)**, with **iOS 6.1.4 on iPhone 6s support** and more devices and processors coming soon. Runs on macOS and Linux.
+Set up and boot **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** — legacy iOS versions on hardware that was never meant to run them. Currently supports **iOS 6.1.4** and **iOS 7.1.2** on the **iPhone SE (1st generation)**, with **future device support** and more devices and processors coming soon. Runs on macOS and Linux.
 
 ![Choose an iOS version](docs/picker.png)
 
@@ -17,7 +17,7 @@ Set up and boot **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** — legacy iOS
 ./launch.sh          # or open "Skeuse Manager.app" on macOS
 ```
 
-It uses your system Python if it has Tk; otherwise it fetches a private one. You need a supported device (currently iPhone SE 1st gen, with iPhone 6s coming soon), a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
+It uses your system Python if it has Tk; otherwise it fetches a private one. You need a supported device (currently iPhone SE 1st gen, with future devices coming soon), a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
 
 ![Settings](docs/settings.png)
 
