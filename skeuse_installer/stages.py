@@ -330,7 +330,7 @@ def step_finish(c):
     c.subs(FINISH_SUBS)
     c.sub("wait")
     c.ui.set_progress(None, "Waiting for Skeuse to come up (a few minutes)... If stuck on the checkra1n screen, stop and use 'Boot my phone'.")
-    ssh = phone.Ssh().connect(c.cancel, timeout=600)
+    ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
     hack = c.state.get("mode") == "hack"
     saved = None if hack else ramdisk.saved()
     try:
@@ -351,7 +351,7 @@ def step_finish(c):
             time.sleep(8)
             c.ui.say("Restarting Skeuse", "Put the phone in DFU mode again to start it.")
             restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)
-            ssh = phone.Ssh().connect(c.cancel, timeout=600)
+            ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
             phone.park_commcenter(ssh, c.log)
             if hack:
                 phone.hacktivate(ssh, c.log)  # no-op when the patch survived

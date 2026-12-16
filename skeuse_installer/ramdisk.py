@@ -440,6 +440,9 @@ class Ramdisk:
         time.sleep(3)
         if self.proc:
             self.proc.kill()
+        if core.IS_LINUX:
+            from . import phone
+            phone.ensure_usbmuxd(self.c.log, interactive=False)
 
 
 def extract_dump(tarball, factory=b""):

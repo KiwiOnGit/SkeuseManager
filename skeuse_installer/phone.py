@@ -3,6 +3,8 @@
 import asyncio
 import os
 import plistlib
+import socket
+import subprocess
 import time
 
 from . import core
@@ -10,7 +12,48 @@ from .core import StepError
 
 DEFAULT_SSH_PASSWORD = "alpine"
 USBMUXD_HINT = ("Could not talk to the phone over USB. On Linux this needs the 'usbmuxd' service "
-                "(most distributions ship it; it starts when the phone is plugged in).")
+                "(try 'sudo systemctl start usbmuxd' or 'sudo usbmuxd -p -f', then replug the cable).")
+
+
+def _usbmuxd_alive():
+    sock_path = "/var/run/usbmuxd"
+    if not os.path.exists(sock_path):
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1.0)
+    try:
+        s.connect(sock_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def ensure_usbmuxd(log=None, interactive=True):
+    """Linux only: ensure usbmuxd is running (Legacy iOS Kit stops it when the SSH ramdisk exits)."""
+    if not core.IS_LINUX or _usbmuxd_alive():
+        return True
+    if log:
+        log("usbmuxd is not running; attempting to start it...")
+    start_cmd = "systemctl start usbmuxd 2>/dev/null || usbmuxd"
+    attempts = [["sudo", "-n", "sh", "-c", start_cmd]]
+    if interactive and core.which("pkexec"):
+        attempts.append(["pkexec", "sh", "-c", start_cmd])
+    for cmd in attempts:
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except Exception:
+            continue
+        for _ in range(10):
+            if _usbmuxd_alive():
+                if log:
+                    log("usbmuxd is running.")
+                return True
+            time.sleep(0.3)
+    if log:
+        log("Could not start usbmuxd automatically.")
+    return False
 
 
 def _run(coro):
@@ -63,14 +106,17 @@ class Ssh:
         self.password, self.user = password, user
         self.c = None
 
-    def connect(self, cancel, timeout=300):
+    def connect(self, cancel, timeout=300, log=None):
         import logging
         import paramiko
         from pymobiledevice3 import usbmux
         logging.getLogger("paramiko").setLevel(logging.CRITICAL)
         _legacy_rsa()
+        ensure_usbmuxd(log, interactive=True)
         t0 = time.time()
         last = None
+        last_logged = None
+        retried_mux = False
         while time.time() - t0 < timeout:
             if cancel.is_set():
                 raise core.Cancelled()
@@ -89,6 +135,13 @@ class Ssh:
                 raise StepError("The phone refused the SSH password.")
             except Exception as e:
                 last = e
+                msg = f"{type(e).__name__}: {e}"
+                if log and msg != last_logged:
+                    log(f"Waiting for SSH over USB ({msg})...")
+                    last_logged = msg
+                if core.IS_LINUX and not retried_mux and not _usbmuxd_alive():
+                    retried_mux = True
+                    ensure_usbmuxd(log, interactive=True)
             time.sleep(3)
         raise StepError(f"Could not reach the phone over SSH ({last}). " + USBMUXD_HINT)
 
