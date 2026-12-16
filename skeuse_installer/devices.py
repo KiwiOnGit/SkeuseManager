@@ -1,0 +1,173 @@
+# Skeuse Manager - the phones Skeuse Manager knows: firmware, boards and kernel patches for each.
+# The iPhone SE (iPhone8,4) is the supported phone. The iPhone 6s (iPhone8,1) is experimental: its kernel deltas are
+# ported from the SE's (see skeuse-6s/README.md) and are not part of a Skeuse release yet, so they are read from disk.
+import os
+import re
+
+from . import core
+from .core import StepError
+
+# Firmware, verified against api.ipsw.me (sha1, size). Apple still serves all of them.
+SE_IPSW10 = dict(
+    name="iPhoneSE_10.2.1_14D27_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.2.1/031-96769-20170112-61558B4E-D81D-11E6-9610-F301D55B5B9D/iPhoneSE_10.2.1_14D27_Restore.ipsw",
+    sha1="a091a70b44f8aeb347408447c15d1718f8c9962a", size=2355627938, label="iOS 10.2.1 for iPhone SE")
+SE_IPSW1033 = dict(
+    name="iPhone_4.0_64bit_10.3.3_14G60_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.3.3/091-23133-20170719-CA8E78E6-6977-11E7-968B-2B9100BA0AE3/iPhone_4.0_64bit_10.3.3_14G60_Restore.ipsw",
+    sha1="46067e863e47f93bc867e865063bd8848cd80e9e", size=2541278062, label="iOS 10.3.3 for iPhone SE")
+SE_IPSW15 = dict(
+    name="iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw",
+    url="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw",
+    sha1="cf4309309ba1194915669302db5394c03c635180", size=5229896987, label="iOS 15.8.8 for iPhone SE")
+S6_IPSW10 = dict(
+    name="iPhone_4.7_10.2.1_14D27_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.2.1/031-96803-20170112-6151BFBE-D81D-11E6-8553-F701D55B5B9D/iPhone_4.7_10.2.1_14D27_Restore.ipsw",
+    sha1="41e5be8034576b1edaaeab0e05cf789d12eb76df", size=2509287159, label="iOS 10.2.1 for iPhone 6s")
+S6_IPSW1033 = dict(
+    name="iPhone_4.7_10.3.3_14G60_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.3.3/091-23441-20170719-CA9B0570-6977-11E7-95CC-3F9100BA0AE3/iPhone_4.7_10.3.3_14G60_Restore.ipsw",
+    sha1="c5e6caabd61022ed5580301cd8fec3c6c4bb4abf", size=2622984304, label="iOS 10.3.3 for iPhone 6s")
+S6_IPSW15 = dict(
+    name="iPhone_4.7_15.8.8_19H422_Restore.ipsw",
+    url="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77510/5D4563BF-445C-4D8D-AF56-0BAC336265F3/iPhone_4.7_15.8.8_19H422_Restore.ipsw",
+    sha1="b8d93af9335b4182cf4ed5160cf4ca63e25d131a", size=5270350276, label="iOS 15.8.8 for iPhone 6s")
+
+
+class Device:
+    def __init__(self, key, name, short, product_type, boards, ipsw10, ipsw1033, ipsw15, kernels, power_button,
+                 hw_step=None, experimental=False):
+        self.key, self.name, self.short, self.product_type = key, name, short, product_type
+        self.boards = boards            # {"n69ap": (cpid, bdid), ...}: DeviceClass in the BuildManifest
+        self.ipsw10 = ipsw10            # the 10.2.1 IPSW the Skeuse IPSW is made from (SEP, iBoot, DeviceTree, kernel)
+        self.ipsw1033, self.ipsw15 = ipsw1033, ipsw15
+        self.kernels = kernels          # {board: ("release", key) | ("file", name, sha256)}
+        self.power_button = power_button  # "TOP" or "SIDE", for the DFU guide
+        self.hw_step = hw_step          # Skeuse tool run on the staged rootfs for this phone's hardware, or None
+        self.experimental = experimental
+
+    def board_short(self, board):       # n69ap -> n69, n71map -> n71m: file names
+        return board[:-2] if board.endswith("ap") else board
+
+    def __repr__(self):
+        return f"<Device {self.key} {self.product_type}>"
+
+
+SE = Device("se", "iPhone SE (1st generation)", "iPhone SE", "iPhone8,4",
+            {"n69ap": (0x8003, 0x02), "n69uap": (0x8000, 0x02)},
+            SE_IPSW10, SE_IPSW1033, SE_IPSW15,
+            {"n69ap": ("release", "kernel"), "n69uap": ("release", "kernel_n69u")}, "TOP")
+IPHONE6S = Device("6s", "iPhone 6s", "iPhone 6s", "iPhone8,1",
+                  {"n71ap": (0x8000, 0x04), "n71map": (0x8003, 0x04)},
+                  S6_IPSW10, S6_IPSW1033, S6_IPSW15,
+                  {"n71ap": ("file", "skeuse-kernel-n71.delta", "69ec12de55ff0b8f72a352845867938c0e4943e585a545d0c70e220e410a3966"),
+                   "n71map": ("file", "skeuse-kernel-n71m.delta", "243ebfb806d519742fd4b076a17bed5860afa9dd4c3ca70d2c00bec8c102e693")},
+                  "SIDE", hw_step="port_rootfs_6s.py", experimental=True)
+ALL = (SE, IPHONE6S)
+
+# The SE's 10.2.1 system image is the base the Skeuse overlay was made against (it checks every file it takes from it),
+# so every phone needs it, whatever its own 10.2.1 IPSW is.
+OVERLAY_IPSW10 = SE_IPSW10
+
+
+def by_key(key):
+    for d in ALL:
+        if d.key == key:
+            return d
+    return None
+
+
+def by_product_type(pt):
+    for d in ALL:
+        if d.product_type == pt:
+            return d
+    return None
+
+
+def by_chip(cpid, bdid):
+    """(device, board) for a DFU/Recovery CPID+BDID, else (None, None)."""
+    for d in ALL:
+        for board, ids in d.boards.items():
+            if ids == (cpid, bdid):
+                return d, board
+    return None, None
+
+
+def by_model(model):
+    """(device, board) for a HardwareModel / hw.model such as N71AP, n69uap, else (None, None)."""
+    m = (model or "").strip().lower()
+    for d in ALL:
+        if m in d.boards:
+            return d, m
+    return None, None
+
+
+def deltas_dir():
+    """Where kernel deltas that are not in a Skeuse release live (SKEUSE_6S_DELTAS, else ../skeuse-6s/deltas)."""
+    return os.environ.get("SKEUSE_6S_DELTAS") or os.path.join(os.path.dirname(core.APP_DIR), "skeuse-6s", "deltas")
+
+
+def kernel_delta(dev, board, release_files):
+    """Path of the verified kernel delta for one board."""
+    k = dev.kernels[board]
+    if k[0] == "release":
+        if k[1] not in release_files:
+            raise StepError(f"This Skeuse release has no kernel for {board}.")
+        return release_files[k[1]]
+    path = os.path.join(deltas_dir(), k[1])
+    if not os.path.exists(path):
+        raise StepError(f"The {dev.short} kernel patch is missing: {path}\nSet SKEUSE_6S_DELTAS to the folder that holds {k[1]}.")
+    if core.hash_file(path, "sha256") != k[2]:
+        raise StepError(f"The {dev.short} kernel patch {path} is not the expected file (checksum mismatch).")
+    return path
+
+
+# ---------------------------------------------------------------- which phone
+_SER = re.compile(r"CPID:([0-9A-Fa-f]+).*?BDID:([0-9A-Fa-f]+)")
+
+
+def connected():
+    """(device, board, mode) of the phone on USB. board is None in normal mode. (None, None, None) when nothing is known."""
+    for pid, ser in core.apple_usb_devices():
+        if pid in (core.PID_DFU, core.PID_RECOVERY):
+            m = _SER.search(ser)
+            if m:
+                d, b = by_chip(int(m.group(1), 16), int(m.group(2), 16))
+                if d:
+                    return d, b, "dfu" if pid == core.PID_DFU else "recovery"
+    pt = core.normal_product_type()
+    d = by_product_type(pt) if pt else None
+    return (d, None, "normal") if d else (None, None, None)
+
+
+_current = None
+
+
+def current(state=None):
+    """The phone this run is for: SKEUSE_DEVICE, else the one chosen earlier (state), else the iPhone SE."""
+    global _current
+    if _current:
+        return _current
+    key = os.environ.get("SKEUSE_DEVICE") or (state.get("device") if state else None)
+    return by_key(key) or SE
+
+
+def select(dev, state=None):
+    global _current
+    _current = dev
+    if state is not None:
+        state.set("device", dev.key)
+    return dev
+
+
+def detect_and_select(state=None, log=None):
+    """Use the phone on USB if there is one (and SKEUSE_DEVICE does not say otherwise); else keep current()."""
+    forced = by_key(os.environ.get("SKEUSE_DEVICE") or "")
+    if forced:
+        return select(forced, state)
+    d, board, mode = connected()
+    if d:
+        if log:
+            log(f"Connected phone: {d.name} ({d.product_type}{', ' + board if board else ''}, {mode} mode)")
+        return select(d, state)
+    return select(current(state), state)

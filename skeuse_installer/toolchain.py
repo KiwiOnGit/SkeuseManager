@@ -1,5 +1,5 @@
 # Skeuse Manager - fetches everything the app needs, without sudo:
-# turdus_merula, the two IPSWs, and a few pure-Python helper libraries.
+# turdus_merula, the IPSWs, and a few pure-Python helper libraries.
 import glob
 import hashlib
 import os
@@ -12,25 +12,20 @@ from .core import StepError, download
 
 SEP_LOL = "https://sep.lol"
 
-# Verified against api.ipsw.me (sha1, size). Apple still serves both files.
-IPSW10 = dict(
-    name="iPhoneSE_10.2.1_14D27_Restore.ipsw",
-    url="http://appldnld.apple.com/ios10.2.1/031-96769-20170112-61558B4E-D81D-11E6-9610-F301D55B5B9D/iPhoneSE_10.2.1_14D27_Restore.ipsw",
-    sha1="a091a70b44f8aeb347408447c15d1718f8c9962a", size=2355627938, label="iOS 10.2.1 for iPhone SE")  # base for the Skeuse build
-IPSW1033 = dict(
-    name="iPhone_4.0_64bit_10.3.3_14G60_Restore.ipsw",
-    url="http://appldnld.apple.com/ios10.3.3/091-23133-20170719-CA8E78E6-6977-11E7-968B-2B9100BA0AE3/iPhone_4.0_64bit_10.3.3_14G60_Restore.ipsw",
-    sha1="46067e863e47f93bc867e865063bd8848cd80e9e", size=2541278062, label="iOS 10.3.3 for iPhone SE")  # APFS->HFS bridge before 10.2.1
-IPSW15 = dict(
-    name="iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw",
-    url="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77321/C113B49D-5014-4DEA-9C43-9AA3D772355B/iPhone_4.0_64bit_15.8.8_19H422_Restore.ipsw",
-    sha1="cf4309309ba1194915669302db5394c03c635180", size=5229896987, label="iOS 15.8.8 for iPhone SE")
+# The per-phone firmware (10.2.1, 10.3.3, 15.8.8) lives in devices.py; fw() picks the one for the current phone.
 IPSW6 = dict(
     name="iPhone5,1_6.1.4_10B350_Restore.ipsw",
     url="https://secure-appldnld.apple.com/iOS6.1/091-3403.20130502.Xerz1/iPhone5,1_6.1.4_10B350_Restore.ipsw",
     sha1="53b6aa61ee9c258ea66d8c28bb5bfe3fd4ba7939", size=1037550400, label="iOS 6.1.4 (iPhone 5)")
 
 PIP_PACKAGES = ["certifi", "zstandard", "paramiko", "pymobiledevice3", "pyimg4", "pycryptodome"]
+
+
+def fw(kind, dev=None):
+    """Firmware dict for the current phone: kind is "10" (Skeuse base), "1033", "15" or "overlay10" (the SE 10.2.1 the overlay needs)."""
+    from . import devices
+    dev = dev or devices.current()
+    return {"10": dev.ipsw10, "1033": dev.ipsw1033, "15": dev.ipsw15, "overlay10": devices.OVERLAY_IPSW10}[kind]
 
 
 def ipsw_path(info):

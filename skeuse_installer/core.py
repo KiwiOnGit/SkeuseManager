@@ -236,17 +236,33 @@ def device_mode():
     return mode
 
 
-def normal_ios_version():
-    """ProductVersion of an iPhone8,4 running normally, else None."""
+def _usbmux_list():
+    """pymobiledevice3's `usbmux list` for phones in normal mode: [{ProductType, ProductVersion, ...}]."""
     code = "import sys;from pymobiledevice3.__main__ import main;sys.argv=['x','usbmux','list'];main()"
     try:
         out = subprocess.run([sys.executable, "-I", "-c", "import sys;sys.path.insert(0,%r);%s" % (PYLIB, code)],
                              capture_output=True, text=True, timeout=30).stdout
-        for d in json.loads(out[out.index("["):]):
-            if d.get("ProductType") == "iPhone8,4":
-                return d.get("ProductVersion")
+        return json.loads(out[out.index("["):])
     except Exception:
-        pass
+        return []
+
+
+KNOWN_PRODUCT_TYPES = ("iPhone8,4", "iPhone8,1")  # iPhone SE (1st gen), iPhone 6s: see devices.py
+
+
+def normal_product_type():
+    """ProductType of a Skeuse-capable iPhone running normally, else None."""
+    for d in _usbmux_list():
+        if d.get("ProductType") in KNOWN_PRODUCT_TYPES:
+            return d.get("ProductType")
+    return None
+
+
+def normal_ios_version(product_type=None):
+    """ProductVersion of a Skeuse-capable iPhone (or of `product_type`) running normally, else None."""
+    for d in _usbmux_list():
+        if d.get("ProductType") == product_type or (product_type is None and d.get("ProductType") in KNOWN_PRODUCT_TYPES):
+            return d.get("ProductVersion")
     return None
 
 

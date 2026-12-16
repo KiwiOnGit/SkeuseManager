@@ -4,7 +4,7 @@ import threading
 import traceback
 import time
 
-from . import build, core, phone, phone_update, ramdisk, restore, toolchain
+from . import build, core, devices, phone, phone_update, ramdisk, restore, toolchain
 from .core import Cancelled, StepError
 
 STEPS = [
@@ -19,12 +19,20 @@ STEPS = [
 ]
 
 PREP_SUBS = [("libs", "Helper libraries"), ("turdus", "turdus_merula"), ("ipsw15", "iOS 15.8.8 firmware"),
-             ("ipsw1033", "iOS 10.3.3 firmware"), ("ipsw10", "iOS 10.2.1 firmware"), ("ipsw6", "iOS 6.1.4 firmware")]
+             ("ipsw1033", "iOS 10.3.3 firmware"), ("ipsw10", "iOS 10.2.1 firmware"),
+             ("ipsw10se", "iOS 10.2.1 for iPhone SE (Skeuse's base)"), ("ipsw6", "iOS 6.1.4 firmware")]
 RESTORE_SUBS = [("dfu1", "Enter DFU mode"), ("keys", "Read security keys"), ("dfu2", "Enter DFU mode again"),
                 ("restore", "Install the system"), ("blocks", "Prepare to start"), ("boot", "Start the phone")]
 BUILD_SUBS = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 6.1.4", "Unpack iOS 6.1.4"), ("Packaging the Skeuse system", "Package the system"),
               ("Packaging the kernel (AMFI + camera + sign-in fix)", "Package the kernel"),
               ("Building the iOS 6 disk image (this is the long one)", "Build the disk image")]
+
+
+def build_subs(dev):
+    if not dev.hw_step:
+        return BUILD_SUBS
+    hw = f"Adding the {dev.short} hardware files"
+    return BUILD_SUBS[:3] + [(hw, f"Add the {dev.short} hardware files")] + BUILD_SUBS[3:]
 SAVE_SUBS = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_copy", "Copy activation files"), ("rd_back", "Restart iOS 15.8.8")]
 FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("restart", "Restart"), ("apps", "Veteris"), ("ssh", "Secure SSH")]
 UPDATE_SUBS = [
@@ -70,7 +78,8 @@ class Ctx:
         self.ui, self.state, self.cancel = ui, state, cancel
         self.turdus = None
         self.kpf_noop = None
-        self.ipsw10 = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.skeuse_ipsw = None
+        self.ipsw10 = self.ipsw10_overlay = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.skeuse_ipsw = None
+        self.dev = devices.current(state)
         self._subs = []
 
     def log(self, s):
@@ -107,26 +116,41 @@ def step_prep(c):
     c.ui.set_skipped(skipped(c.state))
     ios7 = is_ios7(c.state)
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
-    c.subs([x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15") and not (ios7 and x[0] == "ipsw6")])
+    def prep_subs():
+        return [x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15") and not (ios7 and x[0] == "ipsw6")
+                and not (x[0] == "ipsw10se" and (ios7 or c.dev is devices.SE))]
+    c.subs(prep_subs())
     c.sub("libs")
     if not toolchain.libs_ready():
         toolchain.install_libs(c.log, c.cancel)
+    # Which phone: needs pymobiledevice3 (just installed) for a phone in normal mode; DFU/Recovery works without it.
+    c.dev = devices.detect_and_select(c.state, c.log)
+    if c.dev.experimental:
+        if not c.ui.confirm(f"{c.dev.name}: experimental",
+                            f"Skeuse on the {c.dev.short} has never been tested. The kernel patch is ported from the iPhone SE "
+                            "and may not start, and touch, Wi-Fi or sensors may not work.\n\nContinue only with a phone you can erase.",
+                            "Continue"):
+            raise Cancelled()
+    c.subs(prep_subs())   # the list depends on the phone (an iPhone 6s also needs the SE's 10.2.1)
     c.sub("turdus")
     c.turdus = toolchain.install_turdus(_dl_progress(c, "turdus_merula"), c.cancel)
     c.kpf_noop = toolchain.make_kpf_noop(c.turdus)
     if not ios7 and mode != "hack":
         c.sub("ipsw15")
-        c.ipsw15 = toolchain.ensure_ipsw(toolchain.IPSW15, _dl_progress(c, "iOS 15.8.8"), c.cancel)
+        c.ipsw15 = toolchain.ensure_ipsw(toolchain.fw("15", c.dev), _dl_progress(c, "iOS 15.8.8"), c.cancel)
     c.sub("ipsw1033")
-    c.ipsw1033 = toolchain.ensure_ipsw(toolchain.IPSW1033, _dl_progress(c, "iOS 10.3.3"), c.cancel)
+    c.ipsw1033 = toolchain.ensure_ipsw(toolchain.fw("1033", c.dev), _dl_progress(c, "iOS 10.3.3"), c.cancel)
     c.sub("ipsw10")
-    c.ipsw10 = toolchain.ensure_ipsw(toolchain.IPSW10, _dl_progress(c, "iOS 10.2.1"), c.cancel)
+    c.ipsw10 = toolchain.ensure_ipsw(toolchain.fw("10", c.dev), _dl_progress(c, "iOS 10.2.1"), c.cancel)
+    if not ios7 and c.dev is not devices.SE:
+        c.sub("ipsw10se")
+        c.ipsw10_overlay = toolchain.ensure_ipsw(toolchain.fw("overlay10"), _dl_progress(c, "iOS 10.2.1 (iPhone SE)"), c.cancel)
     if not ios7:
         c.sub("ipsw6")
         c.ipsw6 = toolchain.ensure_ipsw(toolchain.IPSW6, _dl_progress(c, "iOS 6.1.4"), c.cancel)
     c.ui.set_subs(None, "done")
     if not c.ui.confirm("Ready to erase this phone",
-                        "The next steps erase everything on the iPhone SE you plug in. Back it up first if you need anything on it.\n\n"
+                        f"The next steps erase everything on the {c.dev.short} you plug in. Back it up first if you need anything on it.\n\n"
                         "Use a good USB cable and keep the phone connected until the very end.",
                         "Erase and continue"):
         raise Cancelled()
@@ -138,9 +162,11 @@ def _ensure_tools(c):
         if not c.turdus:
             raise StepError("The tools are missing. Go back to the first step.")
         c.kpf_noop = toolchain.make_kpf_noop(c.turdus)
-    c.ipsw15 = c.ipsw15 or toolchain.ipsw_path(toolchain.IPSW15)
-    c.ipsw1033 = c.ipsw1033 or toolchain.ipsw_path(toolchain.IPSW1033)
-    c.ipsw10 = c.ipsw10 or toolchain.ipsw_path(toolchain.IPSW10)
+    c.dev = devices.select(devices.current(c.state))
+    c.ipsw15 = c.ipsw15 or toolchain.ipsw_path(toolchain.fw("15", c.dev))
+    c.ipsw1033 = c.ipsw1033 or toolchain.ipsw_path(toolchain.fw("1033", c.dev))
+    c.ipsw10 = c.ipsw10 or toolchain.ipsw_path(toolchain.fw("10", c.dev))
+    c.ipsw10_overlay = c.ipsw10_overlay or toolchain.ipsw_path(toolchain.fw("overlay10"))
     c.ipsw6 = c.ipsw6 or toolchain.ipsw_path(toolchain.IPSW6)
 
 
@@ -155,7 +181,7 @@ def _restore_and_boot(c, ipsw, skeuse):
 def step_ios15(c):
     _ensure_tools(c)
     c.ui.headline("Installing iOS 15.8.8", "About 20 minutes.")
-    if core.device_mode() == "normal" and (core.normal_ios_version() or "").startswith("15.8"):
+    if core.device_mode() == "normal" and (core.normal_ios_version(c.dev.product_type) or "").startswith("15.8"):
         c.log("The phone already runs iOS 15.8.x; skipping the restore.")
         c.subs([("boot", "Already on iOS 15.8.8")])
         c.ui.set_subs(None, "done")
@@ -234,8 +260,9 @@ def step_build(c):
             raise StepError(why)
         c.skeuse_ipsw = path
         return
-    c.subs(BUILD_SUBS)
-    c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"))
+    c.subs(build_subs(c.dev))
+    c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"),
+                                ipsw10_overlay=c.ipsw10_overlay, dev=c.dev)
     c.ui.set_subs(None, "done")
 
 
@@ -243,7 +270,7 @@ def step_ios1033(c):
     _ensure_tools(c)
     c.ui.headline("Preparing iOS 10.3.3", "Required before iOS 10.2.1 so tethered booting works reliably.")
     if not c.ipsw1033 or not os.path.exists(c.ipsw1033):
-        c.ipsw1033 = toolchain.ensure_ipsw(toolchain.IPSW1033, _dl_progress(c, "iOS 10.3.3"), c.cancel)
+        c.ipsw1033 = toolchain.ensure_ipsw(toolchain.fw("1033", c.dev), _dl_progress(c, "iOS 10.3.3"), c.cancel)
     subs = [x for x in RESTORE_SUBS if x[0] not in ("blocks", "boot")]
     c.subs(subs)
     restore.Restorer(c).restore(c.ipsw1033, "")
@@ -517,11 +544,13 @@ def _host_debug_info(state):
     for k in sorted(state.d):
         lines.append(f"  {k}: {state.d[k]}")
     lines.append("\n--- Built IPSW ---")
-    if os.path.exists(build.OUT_IPSW):
-        rev = open(build.REV_FILE).read().strip() if os.path.exists(build.REV_FILE) else "(no .rev)"
-        lines.append(f"  path: {build.OUT_IPSW} ({os.path.getsize(build.OUT_IPSW):,} bytes, rev={rev})")
+    out_ipsw = build.out_ipsw(devices.current(state))
+    lines.append(f"  device: {devices.current(state).name}")
+    if os.path.exists(out_ipsw):
+        rev = open(out_ipsw + ".rev").read().strip() if os.path.exists(out_ipsw + ".rev") else "(no .rev)"
+        lines.append(f"  path: {out_ipsw} ({os.path.getsize(out_ipsw):,} bytes, rev={rev})")
         try:
-            with zipfile.ZipFile(build.OUT_IPSW) as z:
+            with zipfile.ZipFile(out_ipsw) as z:
                 bm = plistlib.loads(z.read("BuildManifest.plist"))
                 for idx, bi in enumerate(bm.get("BuildIdentities", [])):
                     info = bi.get("Info", {})

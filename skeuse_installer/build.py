@@ -1,4 +1,4 @@
-# Skeuse Manager - builds the Skeuse (iOS 6.1.4 for iPhone SE) IPSW.
+# Skeuse Manager - builds the Skeuse (iOS 6.1.4 for iPhone SE, experimentally iPhone 6s) IPSW.
 # Everything comes from the Skeuse GitHub release plus the user's own Apple firmware: the release holds the Skeuse tools and an
 # overlay (Skeuse's own files and binary patches against iOS 6.1.4 / 10.2.1).
 import json
@@ -9,7 +9,7 @@ import subprocess
 import sys
 import zipfile
 
-from . import core, toolchain
+from . import core, devices, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
@@ -21,14 +21,37 @@ REL_DIR = os.path.join(core.DATA, "release")
 WORK = os.path.join(core.DATA, "work")
 KEYS_FILE = os.path.join(R, "docs", "keys_6.1.4_iPhone5,1.txt")
 STOCK_DMG = os.path.join(WORK, "ios6_rootfs_decrypted.dmg")
-IOS10_DMG = os.path.join(WORK, "ios10_os.dmg")
+IOS10_DMG = os.path.join(WORK, "ios10_os.dmg")          # the SE's 10.2.1 system: the overlay's base, for every phone
 MNT6, MNT10 = os.path.join(WORK, "mnt_ios6"), os.path.join(WORK, "mnt_ios10")
+MNT10_DEV = os.path.join(WORK, "mnt_ios10_dev")         # the phone's own 10.2.1 system, when that is not the SE's
 STAGE = os.path.join(WORK, "stage")
 KERNEL_IM4P = os.path.join(WORK, "kernelcache.skeuse.n69")
 KERNEL_IM4P_U = os.path.join(WORK, "kernelcache.skeuse.n69u")
 OUT_IPSW = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS6_14D27.ipsw")
 BUILD_REV = "4-" + RELEASE
 REV_FILE = OUT_IPSW + ".rev"
+
+
+def kernel_im4p(dev, board):
+    return os.path.join(WORK, "kernelcache.skeuse." + dev.board_short(board))
+
+
+def out_ipsw(dev=None):
+    dev = dev or devices.current()
+    return OUT_IPSW if dev is devices.SE else os.path.join(core.IPSW_DIR, f"SkeuSE_iPhone{dev.key}_iOS6_14D27.ipsw")
+
+
+def build_rev(dev=None):
+    dev = dev or devices.current()
+    if dev is devices.SE:
+        return BUILD_REV
+    pins = "".join(k[2][:8] for k in dev.kernels.values() if k[0] == "file")
+    return f"{BUILD_REV}-{dev.key}-{pins}"
+
+
+def own_tree():
+    """True when SKEUSE_REPO points at a Skeuse checkout of the user's: use it as it is, never replace it."""
+    return bool(os.environ.get("SKEUSE_REPO"))
 
 
 def env():
@@ -48,11 +71,12 @@ def can_build():
     return True, ""
 
 
-def find_built_ipsw():
-    if not (os.path.exists(OUT_IPSW) and os.path.getsize(OUT_IPSW) > 1 << 30):
+def find_built_ipsw(dev=None):
+    out = out_ipsw(dev)
+    if not (os.path.exists(out) and os.path.getsize(out) > 1 << 30):
         return None
     try:
-        return OUT_IPSW if open(REV_FILE).read().strip() == BUILD_REV else None
+        return out if open(out + ".rev").read().strip() == build_rev(dev) else None
     except OSError:
         return None
 
@@ -74,7 +98,11 @@ def fetch_release(log, progress=None, cancel=None, release=None, release_url=Non
             continue
         a = meta[key]
         files[key] = core.download(url + a["name"], os.path.join(REL_DIR, a["name"]), "sha256", a["sha256"], progress, cancel)
-    if not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(KEYS_FILE)):
+    if own_tree():   # a Skeuse checkout (SKEUSE_REPO): its tools are used as they are; deleting it would lose the user's work
+        if not (os.path.isdir(os.path.join(R, "tools")) and os.path.exists(KEYS_FILE)):
+            raise StepError(f"SKEUSE_REPO={R} does not look like a Skeuse checkout (tools/ or {os.path.relpath(KEYS_FILE, R)} missing).")
+        log(f"Using the Skeuse tools in {R} (SKEUSE_REPO), not the release's.")
+    elif not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(KEYS_FILE)):
         shutil.rmtree(R, ignore_errors=True)
         os.makedirs(R)
         core.safe_extract_tar(files["tools"], R)
@@ -83,24 +111,45 @@ def fetch_release(log, progress=None, cancel=None, release=None, release_url=Non
 
 
 # ---------------------------------------------------------------- Apple firmware
-def _ios10_parts(ipsw10, log):
-    """Extract the iOS 10.2.1 root filesystem image and kernelcache from the user's IPSW."""
-    with zipfile.ZipFile(ipsw10) as z:
+def _os_dmg_to(ipsw, dest, log, what):
+    """Copy the 10.2.1 system image (unencrypted from iOS 10 on) out of an IPSW, once."""
+    if os.path.exists(dest):
+        return dest
+    with zipfile.ZipFile(ipsw) as z:
         bm = plistlib.loads(z.read("BuildManifest.plist"))
         os_dmg = bm["BuildIdentities"][0]["Manifest"]["OS"]["Info"]["Path"]
+        log(f"Unpacking the {what} system image...")
+        with z.open(os_dmg) as src, open(dest + ".tmp", "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 22)
+    os.replace(dest + ".tmp", dest)
+    return dest
+
+
+def _stock_kernels(ipsw10, dev, log):
+    """{board: stock kernelcache IM4P} for every board of `dev` that the IPSW carries."""
+    with zipfile.ZipFile(ipsw10) as z:
+        bm = plistlib.loads(z.read("BuildManifest.plist"))
         kcs = {bi["Info"]["DeviceClass"]: bi["Manifest"]["KernelCache"]["Info"]["Path"] for bi in bm["BuildIdentities"]}
-        if not os.path.exists(IOS10_DMG):
-            log("Unpacking the iOS 10.2.1 system image...")
-            with z.open(os_dmg) as src, open(IOS10_DMG + ".tmp", "wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 22)
-            os.replace(IOS10_DMG + ".tmp", IOS10_DMG)
         kp = {}
-        for board, name in (("n69ap", "kernelcache.stock"), ("n69uap", "kernelcache.stock.n69u")):
+        for board in dev.boards:
             if board in kcs:
+                # the SE keeps its old names (phone_update and older work folders use them)
+                name = {"n69ap": "kernelcache.stock", "n69uap": "kernelcache.stock.n69u"}.get(board, "kernelcache.stock." + board)
                 kp[board] = os.path.join(WORK, name)
                 with open(kp[board], "wb") as f:
                     f.write(z.read(kcs[board]))
+    if not kp:
+        raise StepError(f"{os.path.basename(ipsw10)} has no kernel for the {dev.short}. Is it the right IPSW?")
     return kp
+
+
+def _ios10_parts(ipsw10, log, dev=None):
+    """Stock kernelcaches of the phone's 10.2.1 IPSW; for the SE also unpack its system image (the overlay base)."""
+    dev = dev or devices.current()
+    os.makedirs(WORK, exist_ok=True)
+    if dev is devices.SE:
+        _os_dmg_to(ipsw10, IOS10_DMG, log, "iOS 10.2.1")
+    return _stock_kernels(ipsw10, dev, log)
 
 
 def _attach(dmg, mnt, owners, log):
@@ -191,31 +240,52 @@ def _kernel_im4p(delta, kc_stock, dest, log, cancel):
                 pass
 
 
-def build(ipsw10, ipsw6, log, step, cancel, progress=None):
+def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, dev=None):
+    """ipsw10: the phone's own 10.2.1 IPSW. ipsw10_overlay: the SE's 10.2.1 IPSW (the overlay's base); the same file on an SE."""
+    dev = dev or devices.current()
     ok, why = can_build()
     if not ok:
         raise StepError(why)
+    if dev.hw_step and not own_tree():
+        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
+                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
     os.makedirs(WORK, exist_ok=True)
     step("Download Skeuse")
     files = fetch_release(log, progress, cancel)
+    # other phones: find and verify their kernel deltas now, before the long steps (the SE's come with the release)
+    deltas = {} if dev is devices.SE else {b: devices.kernel_delta(dev, b, files) for b in dev.boards}
     step("Unpacking iOS 6.1.4")
     if not os.path.exists(STOCK_DMG):
         _extract_stock_rootfs(ipsw6, log)
-    kc_stock = _ios10_parts(ipsw10, log)
+    _os_dmg_to(ipsw10_overlay or ipsw10, IOS10_DMG, log, "iOS 10.2.1 (iPhone SE)")
+    kc_stock = _stock_kernels(ipsw10, dev, log)
+    dev_dmg = None
+    if dev.hw_step:
+        dev_dmg = _os_dmg_to(ipsw10, os.path.join(WORK, f"ios10_os.{dev.key}.dmg"), log, f"iOS 10.2.1 ({dev.short})")
     stock_owners = os.path.join(WORK, "ios6_owners.json")
     try:
         if not PURE:
             _attach(STOCK_DMG, MNT6, True, log)
             _attach(IOS10_DMG, MNT10, False, log)
+            if dev_dmg:
+                _attach(dev_dmg, MNT10_DEV, False, log)
         else:
             _unpack(STOCK_DMG, MNT6, stock_owners, log, cancel)
             _unpack(IOS10_DMG, MNT10, None, log, cancel)
+            if dev_dmg:
+                _unpack(dev_dmg, MNT10_DEV, None, log, cancel)
         step("Packaging the Skeuse system")
         owners = os.path.join(WORK, "owners.json")
         p = Proc([sys.executable, os.path.join(R, "tools", "overlay.py"), "apply", "--overlay", files["overlay"], "--ios6", MNT6,
                   "--ios10", MNT10, "--stage", STAGE, "--owners", owners], env=env(), on_line=log, cancel=cancel)
         if p.wait(timeout=3600) != 0:
             raise StepError("Applying the Skeuse files failed.\n" + "\n".join(p.lines[-4:]))
+        if dev.hw_step:
+            step(f"Adding the {dev.short} hardware files")
+            p = Proc([sys.executable, os.path.join(R, "tools", dev.hw_step), "--stage", STAGE, "--ios10", MNT10_DEV,
+                      "--owners", owners], cwd=R, env=env(), on_line=log, cancel=cancel)
+            if p.wait(timeout=3600) != 0:
+                raise StepError(f"Adding the {dev.short} hardware files failed.\n" + "\n".join(p.lines[-4:]))
         p = Proc([sys.executable, os.path.join(R, "tools", "build_flash_image.py"), "--no-jb", "--staging", STAGE, "--owners", owners,
                   "--stock-mount", MNT6] + (["--stock-owners", stock_owners] if PURE else []),
                  cwd=R, env=env(), on_line=log, cancel=cancel)
@@ -225,8 +295,9 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None):
         if not PURE:
             _detach(MNT6)
             _detach(MNT10)
+            _detach(MNT10_DEV)
         else:
-            for d in (MNT6, MNT10):
+            for d in (MNT6, MNT10, MNT10_DEV):
                 shutil.rmtree(d, ignore_errors=True)
                 try:
                     os.remove(d + ".done")
@@ -234,19 +305,28 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None):
                     pass
     shutil.rmtree(STAGE, ignore_errors=True)
     step("Packaging the kernel (AMFI + camera + sign-in fix)")
-    _kernel_im4p(files["kernel"], kc_stock["n69ap"], KERNEL_IM4P, log, cancel)
-    extra_args = []
-    if "kernel_n69u" in files and "n69uap" in kc_stock:
-        _kernel_im4p(files["kernel_n69u"], kc_stock["n69uap"], KERNEL_IM4P_U, log, cancel)
-        extra_args = ["--kernel-n69u-im4p", KERNEL_IM4P_U]
+    out = out_ipsw(dev)
+    if dev is devices.SE:   # the arguments every Skeuse release's build_skeuse_ipsw.py takes
+        _kernel_im4p(files["kernel"], kc_stock["n69ap"], KERNEL_IM4P, log, cancel)
+        kern_args = ["--kernel-im4p", KERNEL_IM4P]
+        if "kernel_n69u" in files and "n69uap" in kc_stock:
+            _kernel_im4p(files["kernel_n69u"], kc_stock["n69uap"], KERNEL_IM4P_U, log, cancel)
+            kern_args += ["--kernel-n69u-im4p", KERNEL_IM4P_U]
+    else:                   # --kernel BOARD=IM4P: Skeuse tools newer than v1.1.2
+        kern_args = []
+        for board in dev.boards:
+            if board not in kc_stock:
+                continue
+            _kernel_im4p(deltas[board], kc_stock[board], kernel_im4p(dev, board), log, cancel)
+            kern_args += ["--kernel", f"{board}={kernel_im4p(dev, board)}"]
     step("Building the iOS 6 disk image (this is the long one)")
     p = Proc([sys.executable, os.path.join(R, "tools", "build_skeuse_ipsw.py"), "--stock-ipsw", ipsw10,
-              "--kernel-im4p", KERNEL_IM4P, "--out", OUT_IPSW] + extra_args, cwd=R, env=env(), on_line=log, cancel=cancel)
-    if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(OUT_IPSW):
+              "--out", out] + kern_args, cwd=R, env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(out):
         raise StepError("Building the Skeuse IPSW failed.\n" + "\n".join(p.lines[-4:]))
-    open(REV_FILE, "w").write(BUILD_REV)
+    open(out + ".rev", "w").write(build_rev(dev))
     try:
         os.remove(os.path.join(R, "work", "flash", "root.tar"))   # data.tar stays: the install rebuilds /var from it
     except OSError:
         pass
-    return OUT_IPSW
+    return out

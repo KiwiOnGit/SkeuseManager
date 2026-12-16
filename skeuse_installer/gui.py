@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from . import core, restore, stages, updater
+from . import core, devices, restore, stages, updater
 
 APP_NAME = "Skeuse Manager"
 BG, CARD, SIDE = "#f4f5f8", "#ffffff", "#1d2029"
@@ -69,15 +69,18 @@ class Dialog(tk.Toplevel):
 
 class DfuWizard(Dialog):
     """The user's DFU timing: hold Top 3 s, Top+Home 10 s, release Top and keep Home 10 s."""
-    PHASES = [(3, "Hold the TOP (power) button", "Keep holding it."),
-              (10, "Keep holding TOP and also press and hold HOME", "Hold both buttons together."),
-              (10, "Let go of TOP, keep holding HOME", "Keep holding the Home button.")]
+    # The power button is on top of the iPhone SE and on the right side of the iPhone 6s (devices.Device.power_button).
 
     def __init__(self, app):
         super().__init__(app, "Put your iPhone into DFU mode", 500)
-        self.text("1. Connect the iPhone SE to this computer with its USB cable.\n"
+        dev = devices.current()
+        pb = dev.power_button
+        self.PHASES = [(3, f"Hold the {pb} (power) button", "Keep holding it."),
+                       (10, f"Keep holding {pb} and also press and hold HOME", "Hold both buttons together."),
+                       (10, f"Let go of {pb}, keep holding HOME", "Keep holding the Home button.")]
+        self.text(f"1. Connect the {dev.short} to this computer with its USB cable.\n"
                   "2. Turn the phone completely off.\n"
-                  "3. Find the TOP button (power) and the round HOME button.\n\n"
+                  f"3. Find the {pb} button (power) and the round HOME button.\n\n"
                   "Press Start, then follow the countdown.")
         self.cv = tk.Canvas(self.body, width=180, height=180, bg=CARD, highlightthickness=0)
         self.num = self.phase = self.hint = None
@@ -315,7 +318,7 @@ class App(tk.Tk):
         self.banner_btn = ttk.Button(self.banner, text="Update now", style="Accent.TButton", command=self._install_update)
         self.banner_btn.pack(side="right")
         tk.Label(pg, text="Which iOS version would you like?", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(36, 0))
-        tk.Label(pg, text="Pick the version to put on your iPhone SE, or to start one you installed before.",
+        tk.Label(pg, text=f"Pick the version to put on your {devices.current(self.state).short}, or to start one you installed before.",
                  font=_font(13), bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=40, pady=(4, 22))
         row = self._picker_row = tk.Frame(pg, bg=BG)
         row.pack(fill="x", padx=40)
@@ -345,7 +348,7 @@ class App(tk.Tk):
         txt = tk.Frame(card, bg=CARD)
         txt.pack(side="left", padx=(26, 10), anchor="n", pady=(40, 0))
         tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
-        tk.Label(txt, text="iPhone SE (1st generation)", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        tk.Label(txt, text=devices.current(self.state).name, font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
         tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
         btn = ttk.Button(txt, text="Select" if enabled else "Coming soon", style="Accent.TButton",
                          command=(lambda: self._choose_ios(ver)) if enabled else None, state="normal" if enabled else "disabled")
@@ -412,7 +415,7 @@ class App(tk.Tk):
                 self.state.set(k, 0 if k == "step" else False)
             self._welcome()
         self.skipped = set(stages.skipped(self.state))
-        self.title_lbl.config(text=f"Put iOS {ver} on your iPhone SE")
+        self.title_lbl.config(text=f"Put iOS {ver} on your {devices.current(self.state).short}")
         self._draw_steps()
         self.picker.place_forget()
         self._restore_main()
@@ -576,9 +579,9 @@ class App(tk.Tk):
                 w.destroy()
                 setattr(self, nm, None)
         resume = int(self.state.get("step", 0) or 0)
-        self.title_lbl.config(text="Put iOS 6 on your iPhone SE")
+        self.title_lbl.config(text=f"Put iOS 6 on your {devices.current(self.state).short}")
         self.sub_lbl.config(text="Before you start:\n"
-                                 "•  Have your iPhone SE (1st generation) and a good USB cable.\n"
+                                 f"•  Have your {devices.current(self.state).name} and a good USB cable.\n"
                                  "•  Free about 15 GB on this computer and stay online.\n"
                                  "•  Everything on the phone is erased. Back it up first.\n"
                                  "•  Have an Apple ID ready: you sign in to iCloud on the phone for iMessage and FaceTime.\n"
@@ -691,7 +694,7 @@ class App(tk.Tk):
         ver = self.skeuse_update_info["version"] if self.skeuse_update_info else "the latest release"
         if not self._dialog(
             "Update Skeuse without erasing",
-            f"This updates your iPhone SE to Skeuse {ver} in place.\n\n"
+            f"This updates your {devices.current(self.state).short} to Skeuse {ver} in place.\n\n"
             "•  Only Skeuse system files and the kernel are updated.\n"
             "•  Your apps, photos, settings, activation, and Cydia tweaks are kept.\n"
             "•  You'll be guided into DFU mode once to apply the update.",

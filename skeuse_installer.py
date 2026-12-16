@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Skeuse Manager: put iOS 6 on an iPhone SE. Runs on macOS and Linux with plain Python 3.9+ (needs Tk)."""
+"""Skeuse Manager: put iOS 6 on an iPhone SE (experimentally, an iPhone 6s). Runs on macOS and Linux with plain Python 3.9+ (needs Tk)."""
 import os
 import sys
 

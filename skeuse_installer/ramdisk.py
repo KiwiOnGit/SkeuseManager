@@ -40,7 +40,7 @@ def _patch_kit(d):
         # Never run its sudo udev rule setup (Skeuse Manager installs its own udev rule via pkexec)
         ('install_udev_rules() {\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"',
          'install_udev_rules() {\n    return\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"'),
-        # Skeuse Manager always puts the iPhone SE in DFU before launching restore.sh; skip Normal-mode
+        # Skeuse Manager always puts the phone in DFU before launching restore.sh; skip Normal-mode
         # ideviceinfo detection so another connected device (or a Skeuse-booted SE spoofing iPhone5,2) is never picked.
         ('    else\n        log "Finding device in Normal mode..."',
          '    elif [[ $skeuse_dfu_only == 1 ]]; then\n        log "Skipping Normal mode check (DFU mode)..."\n    else\n        log "Finding device in Normal mode..."'),
