@@ -129,7 +129,16 @@ class Restorer:
             self.pwn()  # no-op while still in pwned DFU; re-enters DFU after a failed try
             for f in glob.glob(os.path.join(self.cwd, "block/*restore-shcblock*")):
                 os.remove(f)  # stale blocks from an earlier IPSW (e.g. 10.3.3) would hide a failed run
-            rc, _ = self._run("turdus_merula", ["--get-shcblock", ipsw], timeout=900)
+            hint = "If this stays at 100% for more than ~15 seconds, unplug and replug the cable."
+            c.ui.set_progress(None, f"Reading security keys... {hint}")
+
+            def watch_keys(line):
+                m = re.search(r"(\d{1,3})(?:\.\d+)?\s*%", line)
+                if m:
+                    pct = min(100, int(m.group(1)))
+                    c.ui.set_progress(pct, hint if pct >= 100 else f"Reading security keys ({pct}%)... {hint}")
+
+            rc, _ = self._run("turdus_merula", ["--get-shcblock", ipsw], watch=watch_keys, timeout=900)
             shc = self._newest("block/*restore-shcblock*")
             if rc != 0 or not shc:
                 raise StepError("Could not read the SEP key block from the phone.")

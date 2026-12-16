@@ -329,7 +329,7 @@ def step_finish(c):
     c.ui.headline("Finishing up", "Skeuse is starting for the first time.")
     c.subs(FINISH_SUBS)
     c.sub("wait")
-    c.ui.set_progress(None, "Waiting for Skeuse to come up (this can take a few minutes)...")
+    c.ui.set_progress(None, "Waiting for Skeuse to come up (a few minutes)... If stuck on the checkra1n screen, stop and use 'Boot my phone'.")
     ssh = phone.Ssh().connect(c.cancel, timeout=600)
     hack = c.state.get("mode") == "hack"
     saved = None if hack else ramdisk.saved()
