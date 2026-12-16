@@ -26,6 +26,10 @@ class ConsoleUI:
         print(f"[{title}] {text} -> {yes}", flush=True)
         return True
 
+    def ask_sudo_password(self, prompt_text=""):
+        import getpass
+        return getpass.getpass(prompt_text + " ")
+
     def dfu_wizard(self):
         print(">>> Put the phone in DFU mode now (waiting)...", flush=True)
         while core.device_mode() not in ("dfu", "pwned-dfu"):

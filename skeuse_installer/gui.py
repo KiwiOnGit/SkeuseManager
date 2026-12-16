@@ -246,11 +246,11 @@ class App(tk.Tk):
         self.card = tk.Frame(main, bg=CARD, highlightbackground=LINE, highlightthickness=1)
         self.card.pack_forget()
         self.subs_frame = tk.Frame(self.card, bg=CARD)
-        self.subs_frame.pack(fill="x", padx=22, pady=(18, 4))
+        self.subs_frame.pack(fill="x", padx=22, pady=(12, 2))
         self.bar = ttk.Progressbar(self.card, style="Bar.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        self.bar.pack(fill="x", padx=22, pady=(10, 4))
-        self.bar_lbl = tk.Label(self.card, text="", font=_font(11), bg=CARD, fg=MUTED, anchor="w")
-        self.bar_lbl.pack(fill="x", padx=22, pady=(0, 18))
+        self.bar.pack(fill="x", padx=22, pady=(8, 4))
+        self.bar_lbl = tk.Label(self.card, text="", font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=560)
+        self.bar_lbl.pack(fill="x", padx=22, pady=(0, 12))
 
         self.action = tk.Frame(main, bg=BG)
         self.action.pack(fill="x", padx=36)
@@ -950,6 +950,30 @@ class App(tk.Tk):
 
     def ask_password(self):
         return self._ask(self._password_dialog)
+
+    def ask_sudo_password(self, prompt_text=""):
+        return self._ask(self._sudo_password_dialog, prompt_text)
+
+    def _sudo_password_dialog(self, prompt_text=""):
+        d = Dialog(self, "Administrator password required", 460)
+        d.text("Legacy iOS Kit needs your Linux user password (sudo) to start its bundled usbmuxd for the SSH ramdisk.\n\n"
+               "Your password is sent directly to sudo and is never saved or logged.")
+        v = tk.StringVar()
+        ent = ttk.Entry(d.body, textvariable=v, show="•", font=_font(12))
+        ent.pack(fill="x", pady=(6, 4))
+        ent.focus_set()
+
+        def ok(_e=None):
+            d.result = v.get()
+            d.destroy()
+
+        ent.bind("<Return>", ok)
+        row = tk.Frame(d.body, bg=CARD)
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Button(row, text="Continue", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(row, text="Cancel", style="Quiet.TButton", command=lambda: (setattr(d, "result", None), d.destroy())).pack(side="right", padx=(0, 10))
+        d.wait_window()
+        return d.result
 
     def _password_dialog(self):
         d = Dialog(self, "Protect your phone's SSH", 500)

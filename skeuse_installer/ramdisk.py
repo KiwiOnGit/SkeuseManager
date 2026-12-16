@@ -90,10 +90,7 @@ def install_kit(progress, cancel):
 
 
 def _flags():
-    f = ["--no-version-check", "--no-color", "--no-finder", "--old-menu", "--sshrd"]
-    if core.IS_LINUX:
-        f.insert(0, "--disable-usbmuxd")  # use the system usbmuxd; the kit's own needs root
-    return f
+    return ["--no-version-check", "--no-color", "--no-finder", "--old-menu", "--sshrd"]
 
 
 RD_BUILD = "19H422"  # same build as the iOS 15.8.8 on the phone
@@ -115,10 +112,6 @@ class Ramdisk:
                             " ".join("openssh-client" if x == "ssh" else x for x in missing) + "), then try again.")
         if core.IS_LINUX and not restore.has_udev_rule():
             raise StepError("USB_PERMISSION")
-        if core.IS_LINUX and not (os.path.exists("/var/run/usbmuxd") or os.path.exists("/run/usbmuxd")):
-            raise StepError("usbmuxd is not running, so the computer cannot talk to the ramdisk over USB.\n\n"
-                            "Start it in a terminal with:\n  sudo systemctl start usbmuxd\n\n"
-                            "Then unplug and replug the cable and try again.")
         d = install_kit(lambda a, b, r: c.progress(int(a * 100 / b) if b else None, f"Ramdisk tool  {a / 1e6:,.0f} MB"), c.cancel)
         c.sub("rd_dfu")
         restorer.ensure_dfu()
@@ -140,12 +133,20 @@ class Ramdisk:
                 ready["resets"] += 1
                 if ready["resets"] == 3:
                     c.progress(None, "Waiting for the ramdisk — unplug and replug the cable if it stays here.")
-                if ready["resets"] >= 30:  # ~60s of failed SSH handshakes over iproxy
+                if ready["resets"] >= 60:  # ~120s of failed SSH handshakes over iproxy
                     ready["ssh_stuck"] = True
             elif line.strip():
                 ready["resets"] = 0
 
         def prompt(text):
+            if re.search(r"\[sudo\]|password|пароль|passwort|mot de passe|contraseña", text, re.I) and text.rstrip().endswith(":"):
+                pw = c.ui.ask_sudo_password(text)
+                if pw is None:
+                    c.cancel.set()
+                    self.proc.kill()
+                    return
+                self.proc.send(pw + "\n")
+                return
             if re.search(r"Press Enter", text, re.I):
                 self.proc.send("\n")
             elif "(y/N)" in text or "(Y/n)" in text:
