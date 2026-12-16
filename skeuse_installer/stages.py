@@ -19,12 +19,16 @@ STEPS = [
 ]
 
 PREP_SUBS = [("libs", "Helper libraries"), ("turdus", "turdus_merula"), ("ipsw15", "iOS 15.8.8 firmware"),
-             ("ipsw1033", "iOS 10.3.3 firmware"), ("ipsw10", "iOS 10.2.1 firmware"), ("ipsw6", "iOS 6.1.4 firmware")]
+             ("ipsw1033", "iOS 10.3.3 firmware"), ("ipsw10", "iOS 10.2.1 firmware"), ("ipsw6", "iOS 6.1.4 firmware"),
+             ("ipsw7", "iOS 7.1.2 firmware")]
 RESTORE_SUBS = [("dfu1", "Enter DFU mode"), ("keys", "Read security keys"), ("dfu2", "Enter DFU mode again"),
                 ("restore", "Install the system"), ("blocks", "Prepare to start"), ("boot", "Start the phone")]
 BUILD_SUBS = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 6.1.4", "Unpack iOS 6.1.4"), ("Packaging the Skeuse system", "Package the system"),
               ("Packaging the kernel (AMFI + camera + sign-in fix)", "Package the kernel"),
               ("Building the iOS 6 disk image (this is the long one)", "Build the disk image")]
+BUILD_SUBS_7 = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 7.1.2", "Unpack iOS 7.1.2"), ("Packaging the Skeuse system", "Package the system"),
+                ("Packaging the kernel (AMFI + camera + sign-in fix)", "Package the kernel"),
+                ("Building the iOS 7 disk image (this is the long one)", "Build the disk image")]
 SAVE_SUBS = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_copy", "Copy activation files"), ("rd_back", "Restart iOS 15.8.8")]
 FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("restart", "Restart"), ("apps", "Veteris"), ("ssh", "Secure SSH")]
 UPDATE_SUBS = [
@@ -82,7 +86,7 @@ class Ctx:
         self.ui, self.state, self.cancel = ui, state, cancel
         self.turdus = None
         self.kpf_noop = None
-        self.ipsw10 = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.skeuse_ipsw = None
+        self.ipsw10 = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.ipsw7 = self.skeuse_ipsw = None
         self._subs = []
 
     def log(self, s):
@@ -119,7 +123,8 @@ def step_prep(c):
     c.ui.set_skipped(skipped(c.state))
     ios7 = is_ios7(c.state)
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
-    c.subs([x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15") and not (ios7 and x[0] == "ipsw6")])
+    c.subs([x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15")
+            and not (ios7 and x[0] == "ipsw6") and not (not ios7 and x[0] == "ipsw7")])
     c.sub("libs")
     if not toolchain.libs_ready():
         toolchain.install_libs(c.log, c.cancel)
@@ -133,7 +138,10 @@ def step_prep(c):
     c.ipsw1033 = toolchain.ensure_ipsw(toolchain.IPSW1033, _dl_progress(c, "iOS 10.3.3"), c.cancel)
     c.sub("ipsw10")
     c.ipsw10 = toolchain.ensure_ipsw(toolchain.IPSW10, _dl_progress(c, "iOS 10.2.1"), c.cancel)
-    if not ios7:
+    if ios7:
+        c.sub("ipsw7")
+        c.ipsw7 = toolchain.ensure_ipsw(toolchain.IPSW7, _dl_progress(c, "iOS 7.1.2"), c.cancel)
+    else:
         c.sub("ipsw6")
         c.ipsw6 = toolchain.ensure_ipsw(toolchain.IPSW6, _dl_progress(c, "iOS 6.1.4"), c.cancel)
     c.ui.set_subs(None, "done")
@@ -154,6 +162,7 @@ def _ensure_tools(c):
     c.ipsw1033 = c.ipsw1033 or toolchain.ipsw_path(toolchain.IPSW1033)
     c.ipsw10 = c.ipsw10 or toolchain.ipsw_path(toolchain.IPSW10)
     c.ipsw6 = c.ipsw6 or toolchain.ipsw_path(toolchain.IPSW6)
+    c.ipsw7 = c.ipsw7 or toolchain.ipsw_path(toolchain.IPSW7)
 
 
 def _restore_and_boot(c, ipsw, skeuse):
@@ -227,15 +236,14 @@ def step_save(c):
 def step_build(c):
     _ensure_tools(c)
     c.ui.headline("Building Skeuse", "This takes a while.")
-    if is_ios7(c.state):
-        if not os.path.exists(IOS7_IPSW):
-            raise StepError(f"The iOS 7 IPSW is missing: {IOS7_IPSW}\nBuild it with tools/build_skeuse_ipsw.py (see docs/ios7_port.md).")
-        c.skeuse_ipsw = IOS7_IPSW
-        c.log("Using the locally built iOS 7 IPSW.")
-        return
-    ready = build.find_built_ipsw()
+    ios7 = is_ios7(c.state)
+    ready = build.find_built_ipsw_7() if ios7 else build.find_built_ipsw()
     if ready:
         c.skeuse_ipsw = ready
+        return
+    if ios7 and os.path.exists(IOS7_IPSW) and os.path.exists(IOS7_DATA):
+        c.skeuse_ipsw = IOS7_IPSW
+        c.log("Using the locally built iOS 7 IPSW.")
         return
     ok, why = build.can_build()
     if not ok:
@@ -246,8 +254,11 @@ def step_build(c):
             raise StepError(why)
         c.skeuse_ipsw = path
         return
-    c.subs(BUILD_SUBS)
-    c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"))
+    c.subs(BUILD_SUBS_7 if ios7 else BUILD_SUBS)
+    if ios7:
+        c.skeuse_ipsw = build.build_ios7(c.ipsw10, c.ipsw7, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"))
+    else:
+        c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"))
     c.ui.set_subs(None, "done")
 
 
@@ -265,12 +276,12 @@ def step_ios1033(c):
 def step_ios6(c):
     _ensure_tools(c)
     ios7 = is_ios7(c.state)
-    c.skeuse_ipsw = c.skeuse_ipsw or (IOS7_IPSW if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
+    c.skeuse_ipsw = c.skeuse_ipsw or (build.find_built_ipsw_7() or IOS7_IPSW if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
     if not c.skeuse_ipsw or not os.path.exists(c.skeuse_ipsw):
         raise StepError("The Skeuse IPSW is missing. Run the build step again.")
     c.state.set("skeuse_ipsw", c.skeuse_ipsw)
     c.ui.headline("Installing iOS 7" if ios7 else "Installing iOS 6", "Keep the phone connected.")
-    data_tar = IOS7_DATA if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
+    data_tar = (build.DATA_TAR_7 if os.path.exists(build.DATA_TAR_7) else IOS7_DATA) if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
     if not os.path.exists(data_tar):
         raise StepError("work/flash/data.tar is missing. Run the build step again.")
     r = restore.Restorer(c)

@@ -321,7 +321,7 @@ class App(tk.Tk):
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
         self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
-        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. The phone can boot, but it isn't fully usable yet.", "ios7.png", True)
+        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.", "ios7.png", True)
         self._more_lbl = tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
                                   justify="left")
         self._refresh_picker()
@@ -390,8 +390,8 @@ class App(tk.Tk):
 
     def _choose_ios(self, ver):
         if ver == "7":
-            d = Dialog(self, "iOS 7 is an early beta", 460)
-            d.text("iOS 7 has extremely limited functionality, and booting at all is not even guaranteed.\n\n"
+            d = Dialog(self, "iOS 7 is an experimental beta", 460)
+            d.text("iOS 7.1.2 for iPhone SE is still experimental (Skeuse v1.2.0: GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
                    "Only continue if you are testing and okay with restoring your phone again.")
             d.buttons([("Back", False, False), ("Continue", True, "danger")])
             if not d.show():

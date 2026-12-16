@@ -29,6 +29,10 @@ IPSW6 = dict(
     name="iPhone5,1_6.1.4_10B350_Restore.ipsw",
     url="https://secure-appldnld.apple.com/iOS6.1/091-3403.20130502.Xerz1/iPhone5,1_6.1.4_10B350_Restore.ipsw",
     sha1="53b6aa61ee9c258ea66d8c28bb5bfe3fd4ba7939", size=1037550400, label="iOS 6.1.4 (iPhone 5)")
+IPSW7 = dict(
+    name="iPhone5,1_7.1.2_11D257_Restore.ipsw",
+    url="https://secure-appldnld.apple.com/iOS7.1/031-4773.20140627.undN4/iPhone5,1_7.1.2_11D257_Restore.ipsw",
+    sha1="bf9be36c5141da03213507d2ca1813421fed83e3", size=1363433485, label="iOS 7.1.2 (iPhone 5)")
 
 PIP_PACKAGES = ["certifi", "zstandard", "paramiko", "pymobiledevice3", "pyimg4", "pycryptodome"]
 
