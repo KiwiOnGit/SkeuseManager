@@ -290,8 +290,12 @@ def hacktivate(ssh, log):
     if cur == HACT:
         log("Already hacktivated.")
         return
+    if rc != 0 or len(cur) != 2:
+        log(f"hacktivate: read {LOCKDOWND}@{HACT_OFFSET:#x} failed (rc={rc}, got={cur.hex()!r})")
+        raise StepError(f"Could not read lockdownd over SSH (rc={rc}, got {len(cur)} bytes). Try again.")
     if cur != STOCK:
-        raise StepError("lockdownd on the phone is not the expected version; hacktivation was not applied.")
+        log(f"hacktivate: unexpected bytes at {LOCKDOWND}@{HACT_OFFSET:#x}: {cur.hex()} (expected {STOCK.hex()})")
+        raise StepError(f"lockdownd on the phone is not the expected version (got {cur.hex()}); hacktivation was not applied.")
     ssh.run(f"[ -f {LOCKDOWND}.orig ] || cp {LOCKDOWND} {LOCKDOWND}.orig")
     rc, out = ssh.run(f"printf '\\001\\042' | dd of={LOCKDOWND} bs=1 seek={HACT_OFFSET} conv=notrunc 2>&1")
     rc, new = ssh.run(f"dd if={LOCKDOWND} bs=1 skip={HACT_OFFSET} count=2 2>/dev/null", raw=True)
