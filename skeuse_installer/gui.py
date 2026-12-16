@@ -430,10 +430,39 @@ class App(tk.Tk):
     def _build_settings(self):
         pg = self.settings = self._full_page()
         self._top_bar(pg, "‹ Back", self._close_settings)
-        tk.Label(pg, text="Settings", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(30, 10))
+
+        wrap = tk.Frame(pg, bg=BG)
+        wrap.pack(fill="both", expand=True)
+        canvas = self._settings_canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        body = tk.Frame(canvas, bg=BG)
+        win = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+
+        def _scroll(e):
+            if not self.settings.winfo_ismapped():
+                return
+            if getattr(e, "num", None) == 4:
+                canvas.yview_scroll(-3, "units")
+            elif getattr(e, "num", None) == 5:
+                canvas.yview_scroll(3, "units")
+            elif e.delta:
+                step = -e.delta if core.IS_MAC else int(-e.delta / 120)
+                canvas.yview_scroll(step or (-1 if e.delta > 0 else 1), "units")
+
+        self.bind_all("<MouseWheel>", _scroll, add="+")
+        self.bind_all("<Button-4>", _scroll, add="+")
+        self.bind_all("<Button-5>", _scroll, add="+")
+
+        tk.Label(body, text="Settings", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(24, 10))
 
         def section(title):
-            box = tk.Frame(pg, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=16)
+            box = tk.Frame(body, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=16)
             box.pack(fill="x", padx=40, pady=(0, 14))
             tk.Label(box, text=title, font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x", pady=(0, 6))
             return box
@@ -491,6 +520,7 @@ class App(tk.Tk):
     def _show_settings(self):
         # a real page switch: the picker is taken away, so its identical top-right button can never catch the click meant for Back
         self.picker.place_forget()
+        self._settings_canvas.yview_moveto(0)
         self.settings.place(x=0, y=0, relwidth=1, relheight=1)
         self.settings.lift()
 
