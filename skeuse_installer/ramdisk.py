@@ -176,7 +176,7 @@ class Ramdisk:
                 raise StepError("The ramdisk did not start.\n" + tail)
             if ready["ssh_stuck"]:
                 self.proc.kill()
-                hint = (" Make sure usbmuxd is running (sudo systemctl start usbmuxd), then unplug and replug the cable and try again."
+                hint = (" Run 'sudo systemctl stop usbmuxd && sudo usbmuxd -p -f' in a terminal, then unplug and replug the cable and try again."
                         if core.IS_LINUX else " Unplug and replug the cable, then try again.")
                 raise StepError("The ramdisk started, but SSH could not connect (connection reset by peer)." + hint)
             if c.cancel.is_set():
