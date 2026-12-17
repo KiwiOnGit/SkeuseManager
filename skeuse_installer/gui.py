@@ -75,7 +75,8 @@ class DfuWizard(Dialog):
 
     def __init__(self, app):
         super().__init__(app, "Put your iPhone into DFU mode", 500)
-        self.text("1. Connect the iPhone SE to this computer with its USB cable.\n"
+        self.text("1. Connect the iPhone SE to this computer with a USB-A to Lightning cable.\n"
+                  "    (USB-C to Lightning cables don't work in DFU mode. Use a USB-A cable or a USB-A port adapter.)\n"
                   "2. Turn the phone completely off.\n"
                   "3. Find the TOP button (power) and the round HOME button.\n\n"
                   "Press Start, then follow the countdown.")
@@ -612,7 +613,7 @@ class App(tk.Tk):
         resume = int(self.state.get("step", 0) or 0)
         self.title_lbl.config(text="Put iOS 6 on your iPhone SE")
         self.sub_lbl.config(text="Before you start:\n"
-                                 "•  Have your iPhone SE (1st generation) and a good USB cable.\n"
+                                 "•  Have your iPhone SE (1st generation) and a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode).\n"
                                  "•  Free about 15 GB on this computer and stay online.\n"
                                  "•  Everything on the phone is erased. Back it up first.\n"
                                  "•  Have an Apple ID ready: you sign in to iCloud on the phone for iMessage and FaceTime.\n"

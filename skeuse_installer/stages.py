@@ -147,7 +147,7 @@ def step_prep(c):
     c.ui.set_subs(None, "done")
     if not c.ui.confirm("Ready to erase this phone",
                         "The next steps erase everything on the iPhone SE you plug in. Back it up first if you need anything on it.\n\n"
-                        "Use a good USB cable and keep the phone connected until the very end.",
+                        "Use a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode) and keep the phone connected until the very end.",
                         "Erase and continue"):
         raise Cancelled()
 
