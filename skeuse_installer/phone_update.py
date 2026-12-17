@@ -397,6 +397,24 @@ def _stream_file_to_ramdisk(rd, local_bytes, remote_path, progress=None, label="
         raise StepError(f"Failed writing {remote_path} to the phone.")
 
 
+def _resolve_var_links(rd, log):
+    """Make /mnt1's absolute /var/... symlinks (Cydia stash) resolve on the ramdisk via the data partition."""
+    rd.run("mkdir -p /mnt2; mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
+    rc, out = rd.run(
+        "for l in $(find /mnt1 -maxdepth 3 -type l 2>/dev/null); do t=$(readlink \"$l\"); "
+        "case \"$t\" in /private/var/*|/var/*) r=${t#/private}; r=${r#/var}; "
+        "if [ ! -e \"$l\" ]; then mkdir -p \"/private/var$(dirname \"$r\")\" 2>/dev/null; "
+        "ln -s \"/mnt2$r\" \"/private/var$r\" 2>/dev/null; fi; "
+        "[ -e \"$l\" ] && echo \"OK $l\" || echo \"BAD $l -> $t\";; esac; done", timeout=120)
+    bad = [x[4:] for x in out.splitlines() if x.startswith("BAD ")]
+    if bad:
+        raise StepError("These links on the phone point outside the system partition and cannot be resolved, "
+                        "so nothing was changed:\n" + "\n".join(bad[:8]))
+    n = sum(1 for x in out.splitlines() if x.startswith("OK "))
+    if n:
+        log(f"Resolved {n} link(s) into /var.")
+
+
 def _stream_tar_to_mnt1(rd, tar_gz_path, progress=None, cancel=None):
     total = os.path.getsize(tar_gz_path)
     ch = rd.ssh.open_session()
@@ -618,6 +636,7 @@ def update_phone(c, release_info=None):
 
         # Apply changes to /mnt1
         c.sub("apply")
+        _resolve_var_links(rd, c.log)
         if write_count == 0 and not to_delete and new_kc_bytes is None:
             c.log("Everything on the phone already matches this Skeuse release.")
         else:
@@ -668,7 +687,7 @@ def update_phone(c, release_info=None):
         _stream_file_to_ramdisk(rd, compact_manifest_bytes(new_man), "/mnt1/" + MANIFEST_STAMP, cancel=c.cancel)
         rd.run(f"chmod 644 /mnt1/{RELEASE_STAMP} /mnt1/{MANIFEST_STAMP} && chown 0:0 /mnt1/{RELEASE_STAMP} /mnt1/{MANIFEST_STAMP}", timeout=20)
 
-        rc, out = rd.run("sync; umount /mnt1 2>&1; echo UMOUNT=$?", timeout=120)
+        rc, out = rd.run("sync; umount /mnt2 2>/dev/null; umount /mnt1 2>&1; echo UMOUNT=$?", timeout=120)
         c.log(out.strip())
         if "UMOUNT=0" not in out:
             raise StepError("The system partition did not unmount cleanly.")
@@ -677,7 +696,7 @@ def update_phone(c, release_info=None):
     finally:
         if mounted:
             try:
-                rd.run("sync; umount /mnt1 2>/dev/null", timeout=30)
+                rd.run("sync; umount /mnt2 2>/dev/null; umount /mnt1 2>/dev/null", timeout=30)
             except Exception:
                 pass
         rd.reboot()
