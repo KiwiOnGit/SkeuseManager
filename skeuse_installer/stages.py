@@ -324,6 +324,33 @@ def _password_dialog(c, ssh):
             c.ui.say("Could not change the password", str(e))
 
 
+CELLULAR = "/usr/libexec/skeuse-cellular"
+
+
+def _cellular_option(c, ssh):
+    """Offer experimental cellular support (off by default) when the image ships the helper."""
+    if c.state.get("cellular_asked"):
+        return
+    rc, out = ssh.run(f"test -x {CELLULAR} && echo YES")
+    if "YES" not in out:
+        return
+    c.state.set("cellular_asked", True)
+    if not c.ui.choice("Experimental cellular support",
+                       "Skeuse can try to bring up the modem for network registration, carrier name, signal bars "
+                       "and LTE/3G. It is experimental and applies from the next start.\n\n"
+                       "Leave it off unless you want to help test it. You can switch it back off later.",
+                       [("Leave it off", False), ("Turn it on", True)]):
+        return
+    rc, out = ssh.run(f"{CELLULAR} enable 2>&1", timeout=60)
+    if "enabled" not in out or rc:
+        c.ui.say("Cellular support was not turned on", (out.strip() or "The helper reported an error.")[-400:] +
+                 "\n\nThe phone was left as it was.")
+        return
+    c.log("Experimental cellular support enabled for the next boot.")
+    c.ui.say("Cellular support is on", "It starts the next time you start Skeuse through this computer. "
+             "Restart the phone and use 'Boot my phone' when you are ready.")
+
+
 def step_finish(c):
     _ensure_tools(c)
     c.ui.headline("Finishing up", "Skeuse is starting for the first time.")
@@ -368,6 +395,7 @@ def step_finish(c):
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
         if c.state.get("enhancements"):
             phone.apply_enhancements(ssh, c.state.get("enhancements"), c.log)
+        _cellular_option(c, ssh)
         phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log)
         c.sub("ssh")
         _password_dialog(c, ssh)
