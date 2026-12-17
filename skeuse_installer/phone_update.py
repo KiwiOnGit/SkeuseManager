@@ -399,16 +399,26 @@ def _stream_file_to_ramdisk(rd, local_bytes, remote_path, progress=None, label="
 
 def _resolve_var_links(rd, log):
     """Make /mnt1's absolute /var/... symlinks (Cydia stash) resolve on the ramdisk via the data partition.
-    The ramdisk has no readlink/dirname, so link every /mnt2 entry into /private/var and let the chain resolve."""
+    The ramdisk has no readlink/dirname, so link every /mnt2 entry into /private/var and let the chain resolve.
+    If the ramdisk's /private/var is read-only (the links cannot be made), mount the data partition there instead."""
+    check = ("for l in $(find /mnt1 -maxdepth 3 -type l 2>/dev/null); do t=$(ls -ld \"$l\" | sed 's/.* -> //'); "
+             "case \"$t\" in /private/var/*|/var/*) "
+             "[ -e \"$l\" ] && echo \"OK $l\" || echo \"BAD $l -> $t\";; esac; done")
     rd.run("mkdir -p /mnt2 /private/var; mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
-    rd.run("for e in /mnt2/* /mnt2/.[!.]*; do [ -e \"$e\" ] || [ -L \"$e\" ] || continue; n=${e##*/}; "
-           "[ -e \"/private/var/$n\" ] || [ -L \"/private/var/$n\" ] || ln -s \"$e\" \"/private/var/$n\"; done", timeout=60)
-    rc, out = rd.run(
-        "for l in $(find /mnt1 -maxdepth 3 -type l 2>/dev/null); do t=$(ls -ld \"$l\" | sed 's/.* -> //'); "
-        "case \"$t\" in /private/var/*|/var/*) "
-        "[ -e \"$l\" ] && echo \"OK $l\" || echo \"BAD $l -> $t\";; esac; done", timeout=120)
+    rc, lnout = rd.run("for e in /mnt2/* /mnt2/.[!.]*; do [ -e \"$e\" ] || [ -L \"$e\" ] || continue; n=${e##*/}; "
+                       "[ -e \"/private/var/$n\" ] || [ -L \"/private/var/$n\" ] || ln -s \"$e\" \"/private/var/$n\" 2>&1; done", timeout=60)
+    rc, out = rd.run(check, timeout=120)
     bad = [x[4:] for x in out.splitlines() if x.startswith("BAD ")]
     if bad:
+        log("Linking the data partition into /private/var failed (" + (lnout.strip().splitlines() or ["no error shown"])[0][:160]
+            + "); mounting it there instead.")
+        rd.run("umount /mnt2 2>&1; /sbin/mount_hfs /dev/disk0s1s2 /private/var 2>&1; "
+               "mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
+        rc, out = rd.run(check, timeout=120)
+        bad = [x[4:] for x in out.splitlines() if x.startswith("BAD ")]
+    if bad:
+        rc, diag = rd.run("ls -ld /var /private/var /private/var/mobile /mnt2/db/stash 2>&1; mount 2>&1 | grep -E ' on (/|/mnt2|/private/var) '", timeout=30)
+        log("Link diagnostics:\n" + diag.strip())
         raise StepError("These links on the phone point outside the system partition and cannot be resolved, "
                         "so nothing was changed:\n" + "\n".join(bad[:8]))
     n = sum(1 for x in out.splitlines() if x.startswith("OK "))
