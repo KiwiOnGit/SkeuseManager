@@ -398,13 +398,14 @@ def _stream_file_to_ramdisk(rd, local_bytes, remote_path, progress=None, label="
 
 
 def _resolve_var_links(rd, log):
-    """Make /mnt1's absolute /var/... symlinks (Cydia stash) resolve on the ramdisk via the data partition."""
-    rd.run("mkdir -p /mnt2; mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
+    """Make /mnt1's absolute /var/... symlinks (Cydia stash) resolve on the ramdisk via the data partition.
+    The ramdisk has no readlink/dirname, so link every /mnt2 entry into /private/var and let the chain resolve."""
+    rd.run("mkdir -p /mnt2 /private/var; mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
+    rd.run("for e in /mnt2/* /mnt2/.[!.]*; do [ -e \"$e\" ] || [ -L \"$e\" ] || continue; n=${e##*/}; "
+           "[ -e \"/private/var/$n\" ] || [ -L \"/private/var/$n\" ] || ln -s \"$e\" \"/private/var/$n\"; done", timeout=60)
     rc, out = rd.run(
-        "for l in $(find /mnt1 -maxdepth 3 -type l 2>/dev/null); do t=$(readlink \"$l\"); "
-        "case \"$t\" in /private/var/*|/var/*) r=${t#/private}; r=${r#/var}; "
-        "if [ ! -e \"$l\" ]; then mkdir -p \"/private/var$(dirname \"$r\")\" 2>/dev/null; "
-        "ln -s \"/mnt2$r\" \"/private/var$r\" 2>/dev/null; fi; "
+        "for l in $(find /mnt1 -maxdepth 3 -type l 2>/dev/null); do t=$(ls -ld \"$l\" | sed 's/.* -> //'); "
+        "case \"$t\" in /private/var/*|/var/*) "
         "[ -e \"$l\" ] && echo \"OK $l\" || echo \"BAD $l -> $t\";; esac; done", timeout=120)
     bad = [x[4:] for x in out.splitlines() if x.startswith("BAD ")]
     if bad:
@@ -413,6 +414,9 @@ def _resolve_var_links(rd, log):
     n = sum(1 for x in out.splitlines() if x.startswith("OK "))
     if n:
         log(f"Resolved {n} link(s) into /var.")
+    rc, out = rd.run("ls /mnt1/Applications/ >/dev/null 2>&1 && echo FINE", timeout=30)
+    if "FINE" not in out:
+        raise StepError("The phone's /Applications folder cannot be opened from the recovery system, so nothing was changed.")
 
 
 def _stream_tar_to_mnt1(rd, tar_gz_path, progress=None, cancel=None):
