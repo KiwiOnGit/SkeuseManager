@@ -36,7 +36,8 @@ def ensure_usbmuxd(log=None, interactive=True):
         return True
     if log:
         log("usbmuxd is not running; attempting to start it...")
-    start_cmd = "systemctl start usbmuxd 2>/dev/null || usbmuxd"
+    # a dead socket left by a killed usbmuxd ("Transport endpoint is not connected") blocks a fresh start
+    start_cmd = "rm -f /var/run/usbmuxd; systemctl restart usbmuxd 2>/dev/null || usbmuxd"
     attempts = [["sudo", "-n", "sh", "-c", start_cmd]]
     if interactive and core.which("pkexec"):
         attempts.append(["pkexec", "sh", "-c", start_cmd])
@@ -281,11 +282,17 @@ def disable_ssh(ssh):
 
 
 LOCKDOWND = "/usr/libexec/lockdownd"
+LOCKDOWN_SHIM = "/usr/lib/libSkeuSELockdownShim.dylib"
 HACT_OFFSET, STOCK, HACT = 0x1AEAE, b"\x02\x46", b"\x01\x22"
 
 
 def hacktivate(ssh, log):
-    """Force lockdownd's should_hactivate (2 bytes); the original is kept as lockdownd.orig."""
+    """Force lockdownd's should_hactivate (2 bytes); the original is kept as lockdownd.orig.
+    Current images do this in-OS via libSkeuSELockdownShim, so the binary patch is skipped there."""
+    rc, _ = ssh.run(f"[ -f {LOCKDOWN_SHIM} ]")
+    if rc == 0:
+        log("Activation is handled by the image (lockdownd shim).")
+        return
     rc, cur = ssh.run(f"dd if={LOCKDOWND} bs=1 skip={HACT_OFFSET} count=2 2>/dev/null", raw=True)
     if cur == HACT:
         log("Already hacktivated.")
@@ -295,7 +302,8 @@ def hacktivate(ssh, log):
         raise StepError(f"Could not read lockdownd over SSH (rc={rc}, got {len(cur)} bytes). Try again.")
     if cur != STOCK:
         log(f"hacktivate: unexpected bytes at {LOCKDOWND}@{HACT_OFFSET:#x}: {cur.hex()} (expected {STOCK.hex()})")
-        raise StepError(f"lockdownd on the phone is not the expected version (got {cur.hex()}); hacktivation was not applied.")
+        log("hacktivate: skipped; lockdownd is not the stock build, so it was left untouched.")
+        return
     ssh.run(f"[ -f {LOCKDOWND}.orig ] || cp {LOCKDOWND} {LOCKDOWND}.orig")
     rc, out = ssh.run(f"printf '\\001\\042' | dd of={LOCKDOWND} bs=1 seek={HACT_OFFSET} conv=notrunc 2>&1")
     rc, new = ssh.run(f"dd if={LOCKDOWND} bs=1 skip={HACT_OFFSET} count=2 2>/dev/null", raw=True)
