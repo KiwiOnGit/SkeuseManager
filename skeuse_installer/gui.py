@@ -318,45 +318,50 @@ class App(tk.Tk):
         self.banner_btn = ttk.Button(self.banner, text="Update now", style="Accent.TButton", command=self._install_update)
         self.banner_btn.pack(side="right")
         tk.Label(pg, text="Which iOS version would you like?", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(36, 0))
-        tk.Label(pg, text=f"Pick the version to put on your {devices.current(self.state).short}, or to start one you installed before.",
+        tk.Label(pg, text="Pick your iPhone and the version to put on it, or to start one you installed before.",
                  font=_font(13), bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=40, pady=(4, 22))
         row = self._picker_row = tk.Frame(pg, bg=BG)
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
-        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
-        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. The phone can boot, but it isn't fully usable yet.", "ios7.png", True)
-        self._more_lbl = tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
+        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True, devices.SE)
+        self._ios6_6s_card = self._ios_card(row, "6", "iOS 6.1.4", "Experimental. Bluetooth and cellular "
+                                            "don't work yet.", "ios6_6s.png", True, devices.IPHONE6S)
+        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. The phone can boot, but it isn't fully usable yet.",
+                                         "ios7.png", True, devices.SE)
+        self._more_lbl = tk.Label(pg, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="w",
                                   justify="left")
+        self._more_lbl.pack(fill="x", padx=40, pady=(18, 0))
         self._refresh_picker()
 
     def _refresh_picker(self):
         self._ios7_card.pack_forget()
-        self._more_lbl.pack_forget()
         if self.state.get("beta_images", False):
             self._ios7_card.pack(side="left", anchor="n", padx=(0, 20))
-        self._more_lbl.pack(side="left", padx=30, anchor="n", pady=40)
+        # One card per phone and version: keep the window wide enough to show every card.
+        self._picker_row.update_idletasks()
+        self.minsize(max(900, self._picker_row.winfo_reqwidth() + 80), 700)
 
-    def _ios_card(self, row, ver, title, blurb, img, enabled):
+    def _ios_card(self, row, ver, title, blurb, img, enabled, dev):
         card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2" if enabled else "")
         card.pack(side="left", anchor="n", padx=(0, 20))
         try:
             im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", img))
-            self._ios_imgs[ver] = im.zoom(2).subsample(3)
-            tk.Label(card, image=self._ios_imgs[ver], bg=CARD).pack(side="left")
+            self._ios_imgs[(ver, dev.key)] = im.zoom(2).subsample(3)
+            tk.Label(card, image=self._ios_imgs[(ver, dev.key)], bg=CARD).pack(side="left")
         except tk.TclError:
             pass
         txt = tk.Frame(card, bg=CARD)
         txt.pack(side="left", padx=(26, 10), anchor="n", pady=(40, 0))
         tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
-        tk.Label(txt, text=devices.current(self.state).name, font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        tk.Label(txt, text=dev.name, font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
         tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
         btn = ttk.Button(txt, text="Select" if enabled else "Coming soon", style="Accent.TButton",
-                         command=(lambda: self._choose_ios(ver)) if enabled else None, state="normal" if enabled else "disabled")
+                         command=(lambda: self._choose_ios(ver, dev)) if enabled else None, state="normal" if enabled else "disabled")
         btn.pack(anchor="w", pady=(18, 0))
         if enabled:
             for w in (card,) + tuple(card.winfo_children()):
                 if not isinstance(w, ttk.Button):
-                    w.bind("<Button-1>", lambda e: self._choose_ios(ver))
+                    w.bind("<Button-1>", lambda e: self._choose_ios(ver, dev))
         return card
 
     def _ios_text(self, s):
@@ -391,7 +396,9 @@ class App(tk.Tk):
                 w.place(**{k: v for k, v in info.items() if k != "in"})
         self._hidden = []
 
-    def _choose_ios(self, ver):
+    def _choose_ios(self, ver, dev=None):
+        dev = dev or devices.current(self.state)
+        prev_dev = self.state.get("device")
         if ver == "7":
             d = Dialog(self, "iOS 7 is an early beta", 460)
             d.text("iOS 7 has extremely limited functionality, and booting at all is not even guaranteed.\n\n"
@@ -408,11 +415,15 @@ class App(tk.Tk):
             self._mode_picked = True
         else:
             self._mode_picked = False
+        shown_dev = devices.current(self.state)   # the phone the welcome text was written for
+        devices.select(dev, self.state)
         prev = self.state.get("ios")
         self.state.set("ios", ver)
-        if prev and prev != ver:
+        if (prev and prev != ver) or (prev_dev and prev_dev != dev.key):   # another phone needs its own IPSW: start over
             for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
                 self.state.set(k, 0 if k == "step" else False)
+            self._welcome()
+        elif shown_dev is not dev:
             self._welcome()
         self.skipped = set(stages.skipped(self.state))
         self.title_lbl.config(text=f"Put iOS {ver} on your {devices.current(self.state).short}")
