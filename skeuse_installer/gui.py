@@ -412,7 +412,7 @@ class App(tk.Tk):
             mode = self._activation_dialog(stages.ACTIVATION_INFO)
             if not mode:
                 return
-            enh = self._enhancements_dialog()
+            enh = self._enhancements_dialog(dev)
             if enh is None:
                 return
             self.state.set("mode", mode)
@@ -837,7 +837,12 @@ class App(tk.Tk):
             return self.state.get("mode")
         return self._ask(self._activation_dialog, options)
 
-    def _enhancements_dialog(self):
+    # Enhancements a phone cannot do without: the 6s's full-screen app fix is itself a tweak.
+    REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Needed on the iPhone 6s for full-screen apps."}}
+
+    def _enhancements_dialog(self, dev=None):
+        dev = dev or devices.current(self.state)
+        required = self.REQUIRED_ENHANCEMENTS.get(dev.key, {})
         d = Dialog(self, "Choose Skeuse enhancements", 560)
         d.text("Choose which built-in Skeuse enhancements to enable on first boot.\n"
                "You can toggle any of these later on the phone in Settings → Skeuse.")
@@ -846,18 +851,21 @@ class App(tk.Tk):
         box = tk.Frame(d.body, bg=CARD)
         box.pack(fill="x", pady=(6, 8))
         for key, label, desc in stages.ENHANCEMENTS:
-            v = tk.BooleanVar(value=bool(saved.get(key, True)))
+            v = tk.BooleanVar(value=True if key in required else bool(saved.get(key, True)))
             vars_map[key] = v
             row = tk.Frame(box, bg=CARD)
             row.pack(fill="x", pady=2)
             tk.Checkbutton(row, text=label, variable=v, bg=CARD, fg=INK, activebackground=CARD,
-                           font=_font(12, "bold"), anchor="w").pack(anchor="w")
+                           font=_font(12, "bold"), anchor="w",
+                           state="disabled" if key in required else "normal").pack(anchor="w")
+            if key in required:
+                desc = f"{desc}. {required[key]}"
             tk.Label(row, text="    " + desc, font=_font(10), bg=CARD, fg=MUTED,
                      anchor="w", justify="left", wraplength=500).pack(anchor="w")
         d.buttons([("Back", False, False), ("Continue", True, True)])
         if not d.show():
             return None
-        return {k: v.get() for k, v in vars_map.items()}
+        return {k: True if k in required else v.get() for k, v in vars_map.items()}
 
     def _activation_dialog(self, options):
         d = Dialog(self, "How should the phone be activated?", 720)
