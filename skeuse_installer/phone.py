@@ -3,6 +3,8 @@
 import asyncio
 import os
 import plistlib
+import socket
+import subprocess
 import time
 
 from . import core
@@ -10,7 +12,49 @@ from .core import StepError
 
 DEFAULT_SSH_PASSWORD = "alpine"
 USBMUXD_HINT = ("Could not talk to the phone over USB. On Linux this needs the 'usbmuxd' service "
-                "(most distributions ship it; it starts when the phone is plugged in).")
+                "(try 'sudo systemctl start usbmuxd' or 'sudo usbmuxd -p -f', then replug the cable).")
+
+
+def _usbmuxd_alive():
+    sock_path = "/var/run/usbmuxd"
+    if not os.path.exists(sock_path):
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1.0)
+    try:
+        s.connect(sock_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def ensure_usbmuxd(log=None, interactive=True):
+    """Linux only: ensure usbmuxd is running (Legacy iOS Kit stops it when the SSH ramdisk exits)."""
+    if not core.IS_LINUX or _usbmuxd_alive():
+        return True
+    if log:
+        log("usbmuxd is not running; attempting to start it...")
+    # a dead socket left by a killed usbmuxd ("Transport endpoint is not connected") blocks a fresh start
+    start_cmd = "rm -f /var/run/usbmuxd; systemctl restart usbmuxd 2>/dev/null || usbmuxd"
+    attempts = [["sudo", "-n", "sh", "-c", start_cmd]]
+    if interactive and core.which("pkexec"):
+        attempts.append(["pkexec", "sh", "-c", start_cmd])
+    for cmd in attempts:
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except Exception:
+            continue
+        for _ in range(10):
+            if _usbmuxd_alive():
+                if log:
+                    log("usbmuxd is running.")
+                return True
+            time.sleep(0.3)
+    if log:
+        log("Could not start usbmuxd automatically.")
+    return False
 
 
 def _run(coro):
@@ -43,20 +87,37 @@ def _legacy_rsa():
     T._key_info = dict(T._key_info, **{"ssh-rsa": LegacyRSA})
 
 
+def apply_enhancements(ssh, prefs, log):
+    """Write /private/var/mobile/Library/Preferences/com.skeuse.enhancements.plist with the user's enhancement toggles."""
+    if not prefs:
+        return
+    import plistlib
+    clean = {str(k): bool(v) for k, v in prefs.items()}
+    data = plistlib.dumps(clean, fmt=plistlib.FMT_BINARY)
+    path = "/private/var/mobile/Library/Preferences/com.skeuse.enhancements.plist"
+    ssh.run("mkdir -p /private/var/mobile/Library/Preferences && cat > " + path +
+            " && chown 501:501 " + path + " && chmod 644 " + path, stdin=data)
+    disabled = [k for k, v in clean.items() if not v]
+    log("Enhancement preferences written" + (f" (disabled: {', '.join(disabled)})" if disabled else " (all enabled)") + ".")
+
+
 # =============================================================== SSH to iOS 6
 class Ssh:
     def __init__(self, password=DEFAULT_SSH_PASSWORD, user="root"):
         self.password, self.user = password, user
         self.c = None
 
-    def connect(self, cancel, timeout=300):
+    def connect(self, cancel, timeout=300, log=None):
         import logging
         import paramiko
         from pymobiledevice3 import usbmux
         logging.getLogger("paramiko").setLevel(logging.CRITICAL)
         _legacy_rsa()
+        ensure_usbmuxd(log, interactive=True)
         t0 = time.time()
         last = None
+        last_logged = None
+        retried_mux = False
         while time.time() - t0 < timeout:
             if cancel.is_set():
                 raise core.Cancelled()
@@ -75,6 +136,13 @@ class Ssh:
                 raise StepError("The phone refused the SSH password.")
             except Exception as e:
                 last = e
+                msg = f"{type(e).__name__}: {e}"
+                if log and msg != last_logged:
+                    log(f"Waiting for SSH over USB ({msg})...")
+                    last_logged = msg
+                if core.IS_LINUX and not retried_mux and not _usbmuxd_alive():
+                    retried_mux = True
+                    ensure_usbmuxd(log, interactive=True)
             time.sleep(3)
         raise StepError(f"Could not reach the phone over SSH ({last}). " + USBMUXD_HINT)
 
@@ -214,17 +282,28 @@ def disable_ssh(ssh):
 
 
 LOCKDOWND = "/usr/libexec/lockdownd"
+LOCKDOWN_SHIM = "/usr/lib/libSkeuSELockdownShim.dylib"
 HACT_OFFSET, STOCK, HACT = 0x1AEAE, b"\x02\x46", b"\x01\x22"
 
 
 def hacktivate(ssh, log):
-    """Force lockdownd's should_hactivate (2 bytes); the original is kept as lockdownd.orig."""
+    """Force lockdownd's should_hactivate (2 bytes); the original is kept as lockdownd.orig.
+    Current images do this in-OS via libSkeuSELockdownShim, so the binary patch is skipped there."""
+    rc, _ = ssh.run(f"[ -f {LOCKDOWN_SHIM} ]")
+    if rc == 0:
+        log("Activation is handled by the image (lockdownd shim).")
+        return
     rc, cur = ssh.run(f"dd if={LOCKDOWND} bs=1 skip={HACT_OFFSET} count=2 2>/dev/null", raw=True)
     if cur == HACT:
         log("Already hacktivated.")
         return
+    if rc != 0 or len(cur) != 2:
+        log(f"hacktivate: read {LOCKDOWND}@{HACT_OFFSET:#x} failed (rc={rc}, got={cur.hex()!r})")
+        raise StepError(f"Could not read lockdownd over SSH (rc={rc}, got {len(cur)} bytes). Try again.")
     if cur != STOCK:
-        raise StepError("lockdownd on the phone is not the expected version; hacktivation was not applied.")
+        log(f"hacktivate: unexpected bytes at {LOCKDOWND}@{HACT_OFFSET:#x}: {cur.hex()} (expected {STOCK.hex()})")
+        log("hacktivate: skipped; lockdownd is not the stock build, so it was left untouched.")
+        return
     ssh.run(f"[ -f {LOCKDOWND}.orig ] || cp {LOCKDOWND} {LOCKDOWND}.orig")
     rc, out = ssh.run(f"printf '\\001\\042' | dd of={LOCKDOWND} bs=1 seek={HACT_OFFSET} conv=notrunc 2>&1")
     rc, new = ssh.run(f"dd if={LOCKDOWND} bs=1 skip={HACT_OFFSET} count=2 2>/dev/null", raw=True)

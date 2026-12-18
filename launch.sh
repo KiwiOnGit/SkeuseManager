@@ -1,8 +1,10 @@
 #!/bin/sh
 # Starts Skeuse Manager. Uses your Python (3.9-3.13, with Tk); otherwise downloads a private one (no sudo).
 cd "$(dirname "$0")" || exit 1
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin"  # Finder starts apps with a short PATH
+PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin"  # Finder starts apps with a short PATH
 HERE=$(pwd)
+say() { echo "$1"; [ "$(uname -s)" = Darwin ] && osascript -e "display notification \"$1\" with title \"Skeuse Manager\"" >/dev/null 2>&1; true; }
+die() { echo "$1"; [ "$(uname -s)" = Darwin ] && osascript -e "display alert \"Skeuse Manager\" message \"$1\"" >/dev/null 2>&1; exit 1; }
 ok() { "$1" -c 'import sys,tkinter,ensurepip; sys.exit(not (3,9)<=sys.version_info[:2]<=(3,13) or tkinter.TkVersion<8.6)' 2>/dev/null; }
 PY=
 if [ -z "$SKEUSE_PRIVATE_PYTHON" ]; then
@@ -16,14 +18,14 @@ if [ -z "$PY" ]; then
     case "$(uname -s)-$(uname -m)" in
       Darwin-arm64) T=aarch64-apple-darwin;; Darwin-x86_64) T=x86_64-apple-darwin;;
       Linux-x86_64) T=x86_64-unknown-linux-gnu;; Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-gnu;;
-      *) echo "Unsupported system: $(uname -sm)"; exit 1;;
+      *) die "Unsupported system: $(uname -sm)";;
     esac
-    echo "Downloading a private Python (one time, about 30 MB)..."
-    mkdir -p "$HERE/data/python" || exit 1
+    say "Downloading Python (one time, about 30 MB). The window opens when it finishes."
+    rm -rf "$HERE/data/python"; mkdir -p "$HERE/data/python.part" || exit 1
     URL=$(curl -fsSL https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest |
           grep -o '"browser_download_url": *"[^"]*cpython-3\.12\.[0-9]*%2B[0-9]*-'"$T"'-install_only\.tar\.gz"' | head -1 | sed 's/.*"\(http[^"]*\)"/\1/')
-    [ -n "$URL" ] || { echo "Could not find a Python download."; exit 1; }
-    curl -fL "$URL" -o "$HERE/data/python.tgz" && tar -xzf "$HERE/data/python.tgz" -C "$HERE/data/python" && rm -f "$HERE/data/python.tgz" || exit 1
+    [ -n "$URL" ] || die "Could not find a Python download. Check your internet connection."
+    curl -fL "$URL" -o "$HERE/data/python.tgz" && tar -xzf "$HERE/data/python.tgz" -C "$HERE/data/python.part" && mv "$HERE/data/python.part" "$HERE/data/python" && rm -f "$HERE/data/python.tgz" || die "Could not download Python. Check your internet connection."
   fi
   PY=$PRIV
 fi

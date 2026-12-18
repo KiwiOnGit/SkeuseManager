@@ -15,7 +15,7 @@ KIT_URL = "https://github.com/LukeZGD/Legacy-iOS-Kit/archive/refs/heads/main.tar
 KIT_DIR = os.path.join(core.DATA, "legacy-ios-kit")
 SSH_PORT = 6414  # the kit's iproxy port
 DUMP_DIR = os.path.join(core.RECORDS_DIR, "dump")
-NEED_CMDS = ["curl", "xxd", "zip", "unzip", "bash"]
+NEED_CMDS = ["curl", "git", "xxd", "zip", "unzip", "ssh", "bash"]
 SEARCH = ("/mnt2/mobile/Library /mnt2/mobile/Media/iTunes_Control /mnt2/root/Library "
           "/mnt2/containers/Data/System /mnt2/db /mnt2/wireless/Library/Preferences")
 WANT = r"-name IC-Info.sisv -o -name 'activation_record*.plist' -o -name 'wildcard_record*.plist' -o -name data_ark.plist -o -name 'device_*_key.pem' -o -name com.apple.commcenter.device_specific_nobackup.plist"
@@ -40,6 +40,9 @@ def _patch_kit(d):
         # Never run its sudo udev rule setup (Skeuse Manager installs its own udev rule via pkexec)
         ('install_udev_rules() {\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"',
          'install_udev_rules() {\n    return\n    local rule="/etc/udev/rules.d/99-libirecovery.rules"'),
+        # Never block on interactive sudo package installs inside Skeuse Manager
+        ('install_depends() {\n    rm -f "../saved/firstrun"',
+         'install_depends() {\n    if [[ $skeuse_dfu_only == 1 ]]; then\n        error "Missing required system tools. Install curl, git, xxd, zip, unzip, openssh-client, and usbmuxd, then try again."\n    fi\n    rm -f "../saved/firstrun"'),
         # Skeuse Manager always puts the phone in DFU before launching restore.sh; skip Normal-mode
         # ideviceinfo detection so another connected device (or a Skeuse-booted SE spoofing iPhone5,2) is never picked.
         ('    else\n        log "Finding device in Normal mode..."',
@@ -87,10 +90,7 @@ def install_kit(progress, cancel):
 
 
 def _flags():
-    f = ["--no-version-check", "--no-color", "--no-finder", "--old-menu", "--sshrd"]
-    if core.IS_LINUX:
-        f.insert(0, "--disable-usbmuxd")  # use the system usbmuxd; the kit's own needs root
-    return f
+    return ["--no-version-check", "--no-color", "--no-finder", "--old-menu", "--sshrd"]
 
 
 RD_BUILD = "19H422"  # same build as the iOS 15.8.8 on the phone
@@ -105,6 +105,11 @@ class Ramdisk:
     def boot(self, restorer):
         """Pwned DFU -> SSH ramdisk running; returns when root@127.0.0.1:6414 answers."""
         c = self.c
+        missing = [cmd for cmd in NEED_CMDS if not core.which(cmd)]
+        if missing:
+            raise StepError("These required tools are missing on this computer: " + ", ".join(missing) +
+                            ".\nInstall them with your system's package manager (e.g. sudo apt install -y " +
+                            " ".join("openssh-client" if x == "ssh" else x for x in missing) + "), then try again.")
         if core.IS_LINUX and not restore.has_udev_rule():
             raise StepError("USB_PERMISSION")
         d = install_kit(lambda a, b, r: c.progress(int(a * 100 / b) if b else None, f"Ramdisk tool  {a / 1e6:,.0f} MB"), c.cancel)
@@ -128,12 +133,20 @@ class Ramdisk:
                 ready["resets"] += 1
                 if ready["resets"] == 3:
                     c.progress(None, "Waiting for the ramdisk — unplug and replug the cable if it stays here.")
-                if ready["resets"] >= 30:  # ~60s of failed SSH handshakes over iproxy
+                if ready["resets"] >= 60:  # ~120s of failed SSH handshakes over iproxy
                     ready["ssh_stuck"] = True
             elif line.strip():
                 ready["resets"] = 0
 
         def prompt(text):
+            if re.search(r"\[sudo\]|password|пароль|passwort|mot de passe|contraseña", text, re.I) and text.rstrip().endswith(":"):
+                pw = c.ui.ask_sudo_password(text)
+                if pw is None:
+                    c.cancel.set()
+                    self.proc.kill()
+                    return
+                self.proc.send(pw + "\n")
+                return
             if re.search(r"Press Enter", text, re.I):
                 self.proc.send("\n")
             elif "(y/N)" in text or "(Y/n)" in text:
@@ -163,7 +176,7 @@ class Ramdisk:
                 raise StepError("The ramdisk did not start.\n" + tail)
             if ready["ssh_stuck"]:
                 self.proc.kill()
-                hint = (" Make sure usbmuxd is running (sudo systemctl start usbmuxd), then unplug and replug the cable and try again."
+                hint = (" Run 'sudo systemctl stop usbmuxd && sudo usbmuxd -p -f' in a terminal, then unplug and replug the cable and try again."
                         if core.IS_LINUX else " Unplug and replug the cable, then try again.")
                 raise StepError("The ramdisk started, but SSH could not connect (connection reset by peer)." + hint)
             if c.cancel.is_set():
@@ -408,7 +421,7 @@ class Ramdisk:
                 "ls -lt /mnt2/mobile/Library/Logs/CrashReporter /mnt2/mobile/Library/Logs/CrashReporter/Panics /mnt2/logs 2>&1 | head -n 60; "
                 "for f in $(ls -t /mnt2/mobile/Library/Logs/CrashReporter/* /mnt2/mobile/Library/Logs/CrashReporter/Panics/* 2>/dev/null | head -n 6); do "
                 "  [ -f \"$f\" ] || continue; "
-                "  echo \"--- $f ---\"; head -n 120 \"$f\" 2>&1; "
+                "  echo \"--- $f ---\"; head -n 220 \"$f\" 2>&1; "
                 "done", timeout=60)
         c.progress(95, "Unmounting volumes...")
         self.run("umount /mnt1 /mnt2 2>/dev/null; sync", timeout=30)
@@ -427,6 +440,9 @@ class Ramdisk:
         time.sleep(3)
         if self.proc:
             self.proc.kill()
+        if core.IS_LINUX:
+            from . import phone
+            phone.ensure_usbmuxd(self.c.log, interactive=False)
 
 
 def extract_dump(tarball, factory=b""):

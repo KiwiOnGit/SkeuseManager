@@ -403,6 +403,38 @@ def _stream_file_to_ramdisk(rd, local_bytes, remote_path, progress=None, label="
         raise StepError(f"Failed writing {remote_path} to the phone.")
 
 
+def _resolve_var_links(rd, log):
+    """Make /mnt1's absolute /var/... symlinks (Cydia stash) resolve on the ramdisk via the data partition.
+    The ramdisk has no readlink/dirname, so link every /mnt2 entry into /private/var and let the chain resolve.
+    If the ramdisk's /private/var is read-only (the links cannot be made), mount the data partition there instead."""
+    check = ("for l in $(find /mnt1 -maxdepth 3 -type l 2>/dev/null); do t=$(ls -ld \"$l\" | sed 's/.* -> //'); "
+             "case \"$t\" in /private/var/*|/var/*) "
+             "[ -e \"$l\" ] && echo \"OK $l\" || echo \"BAD $l -> $t\";; esac; done")
+    rd.run("mkdir -p /mnt2 /private/var; mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
+    rc, lnout = rd.run("for e in /mnt2/* /mnt2/.[!.]*; do [ -e \"$e\" ] || [ -L \"$e\" ] || continue; n=${e##*/}; "
+                       "[ -e \"/private/var/$n\" ] || [ -L \"/private/var/$n\" ] || ln -s \"$e\" \"/private/var/$n\" 2>&1; done", timeout=60)
+    rc, out = rd.run(check, timeout=120)
+    bad = [x[4:] for x in out.splitlines() if x.startswith("BAD ")]
+    if bad:
+        log("Linking the data partition into /private/var failed (" + (lnout.strip().splitlines() or ["no error shown"])[0][:160]
+            + "); mounting it there instead.")
+        rd.run("umount /mnt2 2>&1; /sbin/mount_hfs /dev/disk0s1s2 /private/var 2>&1; "
+               "mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1", timeout=60)
+        rc, out = rd.run(check, timeout=120)
+        bad = [x[4:] for x in out.splitlines() if x.startswith("BAD ")]
+    if bad:
+        rc, diag = rd.run("ls -ld /var /private/var /private/var/mobile /mnt2/db/stash 2>&1; mount 2>&1 | grep -E ' on (/|/mnt2|/private/var) '", timeout=30)
+        log("Link diagnostics:\n" + diag.strip())
+        raise StepError("These links on the phone point outside the system partition and cannot be resolved, "
+                        "so nothing was changed:\n" + "\n".join(bad[:8]))
+    n = sum(1 for x in out.splitlines() if x.startswith("OK "))
+    if n:
+        log(f"Resolved {n} link(s) into /var.")
+    rc, out = rd.run("ls /mnt1/Applications/ >/dev/null 2>&1 && echo FINE", timeout=30)
+    if "FINE" not in out:
+        raise StepError("The phone's /Applications folder cannot be opened from the recovery system, so nothing was changed.")
+
+
 def _stream_tar_to_mnt1(rd, tar_gz_path, progress=None, cancel=None):
     total = os.path.getsize(tar_gz_path)
     ch = rd.ssh.open_session()
@@ -633,6 +665,7 @@ def update_phone(c, release_info=None):
 
         # Apply changes to /mnt1
         c.sub("apply")
+        _resolve_var_links(rd, c.log)
         if write_count == 0 and not to_delete and new_kc_bytes is None:
             c.log("Everything on the phone already matches this Skeuse release.")
         else:
@@ -683,7 +716,7 @@ def update_phone(c, release_info=None):
         _stream_file_to_ramdisk(rd, compact_manifest_bytes(new_man), "/mnt1/" + MANIFEST_STAMP, cancel=c.cancel)
         rd.run(f"chmod 644 /mnt1/{RELEASE_STAMP} /mnt1/{MANIFEST_STAMP} && chown 0:0 /mnt1/{RELEASE_STAMP} /mnt1/{MANIFEST_STAMP}", timeout=20)
 
-        rc, out = rd.run("sync; umount /mnt1 2>&1; echo UMOUNT=$?", timeout=120)
+        rc, out = rd.run("sync; umount /mnt2 2>/dev/null; umount /mnt1 2>&1; echo UMOUNT=$?", timeout=120)
         c.log(out.strip())
         if "UMOUNT=0" not in out:
             raise StepError("The system partition did not unmount cleanly.")
@@ -692,7 +725,7 @@ def update_phone(c, release_info=None):
     finally:
         if mounted:
             try:
-                rd.run("sync; umount /mnt1 2>/dev/null", timeout=30)
+                rd.run("sync; umount /mnt2 2>/dev/null; umount /mnt1 2>/dev/null", timeout=30)
             except Exception:
                 pass
         rd.reboot()

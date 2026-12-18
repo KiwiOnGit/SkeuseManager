@@ -20,12 +20,16 @@ STEPS = [
 
 PREP_SUBS = [("libs", "Helper libraries"), ("turdus", "turdus_merula"), ("ipsw15", "iOS 15.8.8 firmware"),
              ("ipsw1033", "iOS 10.3.3 firmware"), ("ipsw10", "iOS 10.2.1 firmware"),
-             ("ipsw10se", "iOS 10.2.1 for iPhone SE (Skeuse's base)"), ("ipsw6", "iOS 6.1.4 firmware")]
+             ("ipsw10se", "iOS 10.2.1 for iPhone SE (Skeuse's base)"), ("ipsw6", "iOS 6.1.4 firmware"),
+             ("ipsw7", "iOS 7.1.2 firmware")]
 RESTORE_SUBS = [("dfu1", "Enter DFU mode"), ("keys", "Read security keys"), ("dfu2", "Enter DFU mode again"),
                 ("restore", "Install the system"), ("blocks", "Prepare to start"), ("boot", "Start the phone")]
 BUILD_SUBS = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 6.1.4", "Unpack iOS 6.1.4"), ("Packaging the Skeuse system", "Package the system"),
               ("Packaging the kernel (AMFI + camera + sign-in fix)", "Package the kernel"),
               ("Building the iOS 6 disk image (this is the long one)", "Build the disk image")]
+BUILD_SUBS_7 = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 7.1.2", "Unpack iOS 7.1.2"), ("Packaging the Skeuse system", "Package the system"),
+                ("Packaging the kernel (AMFI + camera + sign-in fix)", "Package the kernel"),
+                ("Building the iOS 7 disk image (this is the long one)", "Build the disk image")]
 
 
 def build_subs(dev):
@@ -61,6 +65,18 @@ def is_ios7(state):
 def skipped(state):
     return SKIPPED_IOS7 if is_ios7(state) else SKIPPED.get(state.get("mode"), set())
 
+ENHANCEMENTS = [
+    ("safari",   "Safari (Modern WebKit)",     "Built-in modern WebKit renderer (uncheck if using a third-party WebKit port)"),
+    ("weather",  "Weather Fix",                "Live weather via Open-Meteo"),
+    ("stocks",   "Stocks Fix",                 "Live stocks via Yahoo Finance"),
+    ("maps",     "Maps Fix",                   "Working Maps tiles and search"),
+    ("appstore", "App Store & Veteris Hooks",  "Fixes legacy App Store / Veteris compatibility"),
+    ("facetime", "FaceTime Fix",               "Renewed device certificate support for FaceTime"),
+    ("music",    "Music Cover Flow Fix",       "Prevents Cover Flow crashes in Music.app"),
+    ("ios7api",  "iOS 7 API Compatibility",    "Adds missing iOS 7 selectors for newer apps"),
+    ("tweaks",   "Cydia Substrate / Tweaks",   "Loads MobileSubstrate tweaks with crash-loop guard"),
+]
+
 ACTIVATION_INFO = [
     ("Activation", "activation",
      "Uses your phone's real activation from Apple.\n\n"
@@ -78,7 +94,7 @@ class Ctx:
         self.ui, self.state, self.cancel = ui, state, cancel
         self.turdus = None
         self.kpf_noop = None
-        self.ipsw10 = self.ipsw10_overlay = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.skeuse_ipsw = None
+        self.ipsw10 = self.ipsw10_overlay = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.ipsw7 = self.skeuse_ipsw = None
         self.dev = devices.current(state)
         self._subs = []
 
@@ -118,6 +134,7 @@ def step_prep(c):
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
     def prep_subs():
         return [x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15") and not (ios7 and x[0] == "ipsw6")
+                and not (not ios7 and x[0] == "ipsw7")
                 and not (x[0] == "ipsw10se" and (ios7 or c.dev is devices.SE))]
     c.subs(prep_subs())
     c.sub("libs")
@@ -145,13 +162,16 @@ def step_prep(c):
     if not ios7 and c.dev is not devices.SE:
         c.sub("ipsw10se")
         c.ipsw10_overlay = toolchain.ensure_ipsw(toolchain.fw("overlay10"), _dl_progress(c, "iOS 10.2.1 (iPhone SE)"), c.cancel)
-    if not ios7:
+    if ios7:
+        c.sub("ipsw7")
+        c.ipsw7 = toolchain.ensure_ipsw(toolchain.IPSW7, _dl_progress(c, "iOS 7.1.2"), c.cancel)
+    else:
         c.sub("ipsw6")
         c.ipsw6 = toolchain.ensure_ipsw(toolchain.IPSW6, _dl_progress(c, "iOS 6.1.4"), c.cancel)
     c.ui.set_subs(None, "done")
     if not c.ui.confirm("Ready to erase this phone",
                         f"The next steps erase everything on the {c.dev.short} you plug in. Back it up first if you need anything on it.\n\n"
-                        "Use a good USB cable and keep the phone connected until the very end.",
+                        "Use a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode) and keep the phone connected until the very end.",
                         "Erase and continue"):
         raise Cancelled()
 
@@ -168,6 +188,7 @@ def _ensure_tools(c):
     c.ipsw10 = c.ipsw10 or toolchain.ipsw_path(toolchain.fw("10", c.dev))
     c.ipsw10_overlay = c.ipsw10_overlay or toolchain.ipsw_path(toolchain.fw("overlay10"))
     c.ipsw6 = c.ipsw6 or toolchain.ipsw_path(toolchain.IPSW6)
+    c.ipsw7 = c.ipsw7 or toolchain.ipsw_path(toolchain.IPSW7)
 
 
 def _restore_and_boot(c, ipsw, skeuse):
@@ -241,15 +262,14 @@ def step_save(c):
 def step_build(c):
     _ensure_tools(c)
     c.ui.headline("Building Skeuse", "This takes a while.")
-    if is_ios7(c.state):
-        if not os.path.exists(IOS7_IPSW):
-            raise StepError(f"The iOS 7 IPSW is missing: {IOS7_IPSW}\nBuild it with tools/build_skeuse_ipsw.py (see docs/ios7_port.md).")
-        c.skeuse_ipsw = IOS7_IPSW
-        c.log("Using the locally built iOS 7 IPSW.")
-        return
-    ready = build.find_built_ipsw()
+    ios7 = is_ios7(c.state)
+    ready = build.find_built_ipsw_7() if ios7 else build.find_built_ipsw()
     if ready:
         c.skeuse_ipsw = ready
+        return
+    if ios7 and os.path.exists(IOS7_IPSW) and os.path.exists(IOS7_DATA):
+        c.skeuse_ipsw = IOS7_IPSW
+        c.log("Using the locally built iOS 7 IPSW.")
         return
     ok, why = build.can_build()
     if not ok:
@@ -260,9 +280,12 @@ def step_build(c):
             raise StepError(why)
         c.skeuse_ipsw = path
         return
-    c.subs(build_subs(c.dev))
-    c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"),
-                                ipsw10_overlay=c.ipsw10_overlay, dev=c.dev)
+    c.subs(BUILD_SUBS_7 if ios7 else build_subs(c.dev))
+    if ios7:
+        c.skeuse_ipsw = build.build_ios7(c.ipsw10, c.ipsw7, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"))
+    else:
+        c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"),
+                                    ipsw10_overlay=c.ipsw10_overlay, dev=c.dev)
     c.ui.set_subs(None, "done")
 
 
@@ -280,12 +303,12 @@ def step_ios1033(c):
 def step_ios6(c):
     _ensure_tools(c)
     ios7 = is_ios7(c.state)
-    c.skeuse_ipsw = c.skeuse_ipsw or (IOS7_IPSW if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
+    c.skeuse_ipsw = c.skeuse_ipsw or (build.find_built_ipsw_7() or IOS7_IPSW if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
     if not c.skeuse_ipsw or not os.path.exists(c.skeuse_ipsw):
         raise StepError("The Skeuse IPSW is missing. Run the build step again.")
     c.state.set("skeuse_ipsw", c.skeuse_ipsw)
     c.ui.headline("Installing iOS 7" if ios7 else "Installing iOS 6", "Keep the phone connected.")
-    data_tar = IOS7_DATA if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
+    data_tar = (build.DATA_TAR_7 if os.path.exists(build.DATA_TAR_7) else IOS7_DATA) if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
     if not os.path.exists(data_tar):
         raise StepError("work/flash/data.tar is missing. Run the build step again.")
     r = restore.Restorer(c)
@@ -328,13 +351,40 @@ def _password_dialog(c, ssh):
             c.ui.say("Could not change the password", str(e))
 
 
+CELLULAR = "/usr/libexec/skeuse-cellular"
+
+
+def _cellular_option(c, ssh):
+    """Offer experimental cellular support (off by default) when the image ships the helper."""
+    if c.state.get("cellular_asked"):
+        return
+    rc, out = ssh.run(f"test -x {CELLULAR} && echo YES")
+    if "YES" not in out:
+        return
+    c.state.set("cellular_asked", True)
+    if not c.ui.choice("Experimental cellular support",
+                       "Skeuse can try to bring up the modem for network registration, carrier name, signal bars "
+                       "and LTE/3G. It is experimental and applies from the next start.\n\n"
+                       "Leave it off unless you want to help test it. You can switch it back off later.",
+                       [("Leave it off", False), ("Turn it on", True)]):
+        return
+    rc, out = ssh.run(f"{CELLULAR} enable 2>&1", timeout=60)
+    if "enabled" not in out or rc:
+        c.ui.say("Cellular support was not turned on", (out.strip() or "The helper reported an error.")[-400:] +
+                 "\n\nThe phone was left as it was.")
+        return
+    c.log("Experimental cellular support enabled for the next boot.")
+    c.ui.say("Cellular support is on", "It starts the next time you start Skeuse through this computer. "
+             "Restart the phone and use 'Boot my phone' when you are ready.")
+
+
 def step_finish(c):
     _ensure_tools(c)
     c.ui.headline("Finishing up", "Skeuse is starting for the first time.")
     c.subs(FINISH_SUBS)
     c.sub("wait")
-    c.ui.set_progress(None, "Waiting for Skeuse to come up (this can take a few minutes)...")
-    ssh = phone.Ssh().connect(c.cancel, timeout=600)
+    c.ui.set_progress(None, "Waiting for Skeuse to come up (a few minutes)... If stuck on the checkra1n screen, stop and use 'Boot my phone'.")
+    ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
     hack = c.state.get("mode") == "hack"
     saved = None if hack else ramdisk.saved()
     try:
@@ -355,7 +405,7 @@ def step_finish(c):
             time.sleep(8)
             c.ui.say("Restarting Skeuse", "Put the phone in DFU mode again to start it.")
             restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)
-            ssh = phone.Ssh().connect(c.cancel, timeout=600)
+            ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
             phone.park_commcenter(ssh, c.log)
             if hack:
                 phone.hacktivate(ssh, c.log)  # no-op when the patch survived
@@ -370,6 +420,9 @@ def step_finish(c):
                 c.state.set("veteris_done", True)
             except StepError as e:   # optional: never fail the install over it
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
+        if c.state.get("enhancements"):
+            phone.apply_enhancements(ssh, c.state.get("enhancements"), c.log)
+        _cellular_option(c, ssh)
         phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log)
         c.sub("ssh")
         _password_dialog(c, ssh)

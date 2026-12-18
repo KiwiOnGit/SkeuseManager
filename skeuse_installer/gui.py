@@ -78,7 +78,8 @@ class DfuWizard(Dialog):
         self.PHASES = [(3, f"Hold the {pb} (power) button", "Keep holding it."),
                        (10, f"Keep holding {pb} and also press and hold HOME", "Hold both buttons together."),
                        (10, f"Let go of {pb}, keep holding HOME", "Keep holding the Home button.")]
-        self.text(f"1. Connect the {dev.short} to this computer with its USB cable.\n"
+        self.text(f"1. Connect the {dev.short} to this computer with a USB-A to Lightning cable.\n"
+                  "    (USB-C to Lightning cables don't work in DFU mode. Use a USB-A cable or a USB-A port adapter.)\n"
                   "2. Turn the phone completely off.\n"
                   f"3. Find the {pb} button (power) and the round HOME button.\n\n"
                   "Press Start, then follow the countdown.")
@@ -249,11 +250,11 @@ class App(tk.Tk):
         self.card = tk.Frame(main, bg=CARD, highlightbackground=LINE, highlightthickness=1)
         self.card.pack_forget()
         self.subs_frame = tk.Frame(self.card, bg=CARD)
-        self.subs_frame.pack(fill="x", padx=22, pady=(18, 4))
+        self.subs_frame.pack(fill="x", padx=22, pady=(12, 2))
         self.bar = ttk.Progressbar(self.card, style="Bar.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        self.bar.pack(fill="x", padx=22, pady=(10, 4))
-        self.bar_lbl = tk.Label(self.card, text="", font=_font(11), bg=CARD, fg=MUTED, anchor="w")
-        self.bar_lbl.pack(fill="x", padx=22, pady=(0, 18))
+        self.bar.pack(fill="x", padx=22, pady=(8, 4))
+        self.bar_lbl = tk.Label(self.card, text="", font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=560)
+        self.bar_lbl.pack(fill="x", padx=22, pady=(0, 12))
 
         self.action = tk.Frame(main, bg=BG)
         self.action.pack(fill="x", padx=36)
@@ -326,7 +327,7 @@ class App(tk.Tk):
         self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True, devices.SE)
         self._ios6_6s_card = self._ios_card(row, "6", "iOS 6.1.4", "Experimental. Bluetooth and cellular "
                                             "don't work yet.", "ios6_6s.png", True, devices.IPHONE6S)
-        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. The phone can boot, but it isn't fully usable yet.",
+        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.",
                                          "ios7.png", True, devices.SE)
         self._more_lbl = tk.Label(pg, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="w",
                                   justify="left")
@@ -400,8 +401,8 @@ class App(tk.Tk):
         dev = dev or devices.current(self.state)
         prev_dev = self.state.get("device")
         if ver == "7":
-            d = Dialog(self, "iOS 7 is an early beta", 460)
-            d.text("iOS 7 has extremely limited functionality, and booting at all is not even guaranteed.\n\n"
+            d = Dialog(self, "iOS 7 is an experimental beta", 460)
+            d.text("iOS 7.1.2 for iPhone SE is still experimental (Skeuse v1.2.0: GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
                    "Only continue if you are testing and okay with restoring your phone again.")
             d.buttons([("Back", False, False), ("Continue", True, "danger")])
             if not d.show():
@@ -411,7 +412,11 @@ class App(tk.Tk):
             mode = self._activation_dialog(stages.ACTIVATION_INFO)
             if not mode:
                 return
+            enh = self._enhancements_dialog()
+            if enh is None:
+                return
             self.state.set("mode", mode)
+            self.state.set("enhancements", enh)
             self._mode_picked = True
         else:
             self._mode_picked = False
@@ -440,10 +445,39 @@ class App(tk.Tk):
     def _build_settings(self):
         pg = self.settings = self._full_page()
         self._top_bar(pg, "‹ Back", self._close_settings)
-        tk.Label(pg, text="Settings", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(30, 10))
+
+        wrap = tk.Frame(pg, bg=BG)
+        wrap.pack(fill="both", expand=True)
+        canvas = self._settings_canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        body = tk.Frame(canvas, bg=BG)
+        win = canvas.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+
+        def _scroll(e):
+            if not self.settings.winfo_ismapped():
+                return
+            if getattr(e, "num", None) == 4:
+                canvas.yview_scroll(-3, "units")
+            elif getattr(e, "num", None) == 5:
+                canvas.yview_scroll(3, "units")
+            elif e.delta:
+                step = -e.delta if core.IS_MAC else int(-e.delta / 120)
+                canvas.yview_scroll(step or (-1 if e.delta > 0 else 1), "units")
+
+        self.bind_all("<MouseWheel>", _scroll, add="+")
+        self.bind_all("<Button-4>", _scroll, add="+")
+        self.bind_all("<Button-5>", _scroll, add="+")
+
+        tk.Label(body, text="Settings", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(24, 10))
 
         def section(title):
-            box = tk.Frame(pg, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=16)
+            box = tk.Frame(body, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=16)
             box.pack(fill="x", padx=40, pady=(0, 14))
             tk.Label(box, text=title, font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x", pady=(0, 6))
             return box
@@ -501,6 +535,7 @@ class App(tk.Tk):
     def _show_settings(self):
         # a real page switch: the picker is taken away, so its identical top-right button can never catch the click meant for Back
         self.picker.place_forget()
+        self._settings_canvas.yview_moveto(0)
         self.settings.place(x=0, y=0, relwidth=1, relheight=1)
         self.settings.lift()
 
@@ -592,7 +627,7 @@ class App(tk.Tk):
         resume = int(self.state.get("step", 0) or 0)
         self.title_lbl.config(text=f"Put iOS 6 on your {devices.current(self.state).short}")
         self.sub_lbl.config(text="Before you start:\n"
-                                 f"•  Have your {devices.current(self.state).name} and a good USB cable.\n"
+                                 f"•  Have your {devices.current(self.state).name} and a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode).\n"
                                  "•  Free about 15 GB on this computer and stay online.\n"
                                  "•  Everything on the phone is erased. Back it up first.\n"
                                  "•  Have an Apple ID ready: you sign in to iCloud on the phone for iMessage and FaceTime.\n"
@@ -802,6 +837,28 @@ class App(tk.Tk):
             return self.state.get("mode")
         return self._ask(self._activation_dialog, options)
 
+    def _enhancements_dialog(self):
+        d = Dialog(self, "Choose Skeuse enhancements", 560)
+        d.text("Choose which built-in Skeuse enhancements to enable on first boot.\n"
+               "You can toggle any of these later on the phone in Settings → Skeuse.")
+        saved = self.state.get("enhancements") or {}
+        vars_map = {}
+        box = tk.Frame(d.body, bg=CARD)
+        box.pack(fill="x", pady=(6, 8))
+        for key, label, desc in stages.ENHANCEMENTS:
+            v = tk.BooleanVar(value=bool(saved.get(key, True)))
+            vars_map[key] = v
+            row = tk.Frame(box, bg=CARD)
+            row.pack(fill="x", pady=2)
+            tk.Checkbutton(row, text=label, variable=v, bg=CARD, fg=INK, activebackground=CARD,
+                           font=_font(12, "bold"), anchor="w").pack(anchor="w")
+            tk.Label(row, text="    " + desc, font=_font(10), bg=CARD, fg=MUTED,
+                     anchor="w", justify="left", wraplength=500).pack(anchor="w")
+        d.buttons([("Back", False, False), ("Continue", True, True)])
+        if not d.show():
+            return None
+        return {k: v.get() for k, v in vars_map.items()}
+
     def _activation_dialog(self, options):
         d = Dialog(self, "How should the phone be activated?", 720)
         row = tk.Frame(d.body, bg=CARD)
@@ -908,6 +965,30 @@ class App(tk.Tk):
 
     def ask_password(self):
         return self._ask(self._password_dialog)
+
+    def ask_sudo_password(self, prompt_text=""):
+        return self._ask(self._sudo_password_dialog, prompt_text)
+
+    def _sudo_password_dialog(self, prompt_text=""):
+        d = Dialog(self, "Administrator password required", 460)
+        d.text("Legacy iOS Kit needs your Linux user password (sudo) to start its bundled usbmuxd for the SSH ramdisk.\n\n"
+               "Your password is sent directly to sudo and is never saved or logged.")
+        v = tk.StringVar()
+        ent = ttk.Entry(d.body, textvariable=v, show="•", font=_font(12))
+        ent.pack(fill="x", pady=(6, 4))
+        ent.focus_set()
+
+        def ok(_e=None):
+            d.result = v.get()
+            d.destroy()
+
+        ent.bind("<Return>", ok)
+        row = tk.Frame(d.body, bg=CARD)
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Button(row, text="Continue", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(row, text="Cancel", style="Quiet.TButton", command=lambda: (setattr(d, "result", None), d.destroy())).pack(side="right", padx=(0, 10))
+        d.wait_window()
+        return d.result
 
     def _password_dialog(self):
         d = Dialog(self, "Protect your phone's SSH", 500)

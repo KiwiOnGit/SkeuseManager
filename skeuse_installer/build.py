@@ -13,23 +13,30 @@ from . import core, devices, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
-RELEASE = "v1.1.2"
+RELEASE = "v1.2.8"
 RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
 
 R = core.REPO
 REL_DIR = os.path.join(core.DATA, "release")
 WORK = os.path.join(core.DATA, "work")
 KEYS_FILE = os.path.join(R, "docs", "keys_6.1.4_iPhone5,1.txt")
+KEYS_FILE_7 = os.path.join(R, "docs", "keys_7.1.2_iPhone5,1.txt")
 STOCK_DMG = os.path.join(WORK, "ios6_rootfs_decrypted.dmg")
+STOCK_DMG_7 = os.path.join(WORK, "ios7_rootfs_decrypted.dmg")
 IOS10_DMG = os.path.join(WORK, "ios10_os.dmg")          # the SE's 10.2.1 system: the overlay's base, for every phone
-MNT6, MNT10 = os.path.join(WORK, "mnt_ios6"), os.path.join(WORK, "mnt_ios10")
+MNT6, MNT7, MNT10 = os.path.join(WORK, "mnt_ios6"), os.path.join(WORK, "mnt_ios7"), os.path.join(WORK, "mnt_ios10")
 MNT10_DEV = os.path.join(WORK, "mnt_ios10_dev")         # the phone's own 10.2.1 system, when that is not the SE's
 STAGE = os.path.join(WORK, "stage")
+STAGE_7 = os.path.join(WORK, "stage_ios7")
 KERNEL_IM4P = os.path.join(WORK, "kernelcache.skeuse.n69")
 KERNEL_IM4P_U = os.path.join(WORK, "kernelcache.skeuse.n69u")
+KERNEL_IM4P_7 = os.path.join(WORK, "kernelcache.skeuse.ios7.n69")
 OUT_IPSW = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS6_14D27.ipsw")
+OUT_IPSW_7 = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS7_14D27.ipsw")
+DATA_TAR_7 = os.path.join(WORK, "ios7_data.tar")
 BUILD_REV = "4-" + RELEASE
 REV_FILE = OUT_IPSW + ".rev"
+REV_FILE_7 = OUT_IPSW_7 + ".rev"
 
 
 def kernel_im4p(dev, board):
@@ -81,8 +88,17 @@ def find_built_ipsw(dev=None):
         return None
 
 
+def find_built_ipsw_7():
+    if not (os.path.exists(OUT_IPSW_7) and os.path.getsize(OUT_IPSW_7) > 1 << 30 and os.path.exists(DATA_TAR_7)):
+        return None
+    try:
+        return OUT_IPSW_7 if open(REV_FILE_7).read().strip() == BUILD_REV else None
+    except OSError:
+        return None
+
+
 # ---------------------------------------------------------------- the Skeuse release
-def fetch_release(log, progress=None, cancel=None, release=None, release_url=None):
+def fetch_release(log, progress=None, cancel=None, release=None, release_url=None, ios7=False):
     """Download and verify the tools + overlay + kernel patch of a Skeuse release; unpack the tools into R."""
     rel = release or RELEASE
     url = release_url or (f"https://github.com/{SKEUSE_REPO}/releases/download/{rel}/" if release else RELEASE_URL)
@@ -93,16 +109,20 @@ def fetch_release(log, progress=None, cancel=None, release=None, release_url=Non
     core.download(url + "release.json", meta_path, cancel=cancel)
     meta = json.load(open(meta_path))
     files = {}
-    for key in ("tools", "overlay", "kernel", "kernel_n69u"):
-        if key not in meta and key == "kernel_n69u":   # older releases only carry the n69 kernel
-            continue
+    keys = ("tools", "overlay_ios7", "kernel_ios7") if ios7 else ("tools", "overlay", "kernel", "kernel_n69u")
+    for key in keys:
+        if key not in meta:
+            if key == "kernel_n69u":   # older releases only carry the n69 kernel
+                continue
+            raise StepError(f"Skeuse release {rel} does not include {key}.")
         a = meta[key]
         files[key] = core.download(url + a["name"], os.path.join(REL_DIR, a["name"]), "sha256", a["sha256"], progress, cancel)
+    req_key = KEYS_FILE_7 if ios7 else KEYS_FILE
     if own_tree():   # a Skeuse checkout (SKEUSE_REPO): its tools are used as they are; deleting it would lose the user's work
-        if not (os.path.isdir(os.path.join(R, "tools")) and os.path.exists(KEYS_FILE)):
-            raise StepError(f"SKEUSE_REPO={R} does not look like a Skeuse checkout (tools/ or {os.path.relpath(KEYS_FILE, R)} missing).")
+        if not (os.path.isdir(os.path.join(R, "tools")) and os.path.exists(req_key)):
+            raise StepError(f"SKEUSE_REPO={R} does not look like a Skeuse checkout (tools/ or {os.path.relpath(req_key, R)} missing).")
         log(f"Using the Skeuse tools in {R} (SKEUSE_REPO), not the release's.")
-    elif not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(KEYS_FILE)):
+    elif not (os.path.exists(stamp) and open(stamp).read().strip() == meta["tools"]["sha256"] and os.path.exists(req_key)):
         shutil.rmtree(R, ignore_errors=True)
         os.makedirs(R)
         core.safe_extract_tar(files["tools"], R)
@@ -180,14 +200,14 @@ def _detach(mnt):
         subprocess.run(["hdiutil", "detach", "-force", mnt], capture_output=True)
 
 
-def _extract_stock_rootfs(ipsw6, log):
-    """iOS 6.1.4 root filesystem from the downloaded IPSW, decrypted with its published key (owners/modes source)."""
+def _extract_stock_rootfs(ipsw6, log, keys_file=KEYS_FILE, dest_dmg=STOCK_DMG, label="iOS 6.1.4"):
+    """Stock root filesystem from the downloaded IPSW, decrypted with its published key (owners/modes source)."""
     import plistlib
     import re as _re
     import zipfile
-    key = _re.search(r"RootFSKey\s*=\s*([0-9a-f]{72})", open(KEYS_FILE).read())
+    key = _re.search(r"RootFSKey\s*=\s*([0-9a-f]{72})", open(keys_file).read())
     if not key:
-        raise StepError("The iOS 6.1.4 root key is missing from docs/.")
+        raise StepError(f"The {label} root key is missing from docs/.")
     sys.path.insert(0, core.PYLIB)
     sys.path.insert(0, os.path.join(R, "tools"))
     import vfdecrypt
@@ -195,17 +215,17 @@ def _extract_stock_rootfs(ipsw6, log):
         rp = plistlib.loads(z.read("Restore.plist"))
         name = rp["SystemRestoreImages"]["User"]
         enc = os.path.join(core.DATA, name)
-        log(f"Unpacking {name} from the iOS 6.1.4 IPSW...")
+        log(f"Unpacking {name} from the {label} IPSW...")
         with z.open(name) as src, open(enc, "wb") as dst:
             while True:
                 b = src.read(1 << 22)
                 if not b:
                     break
                 dst.write(b)
-    os.makedirs(os.path.dirname(STOCK_DMG), exist_ok=True)
-    log("Decrypting the iOS 6.1.4 root filesystem...")
-    vfdecrypt.decrypt_dmg(enc, STOCK_DMG + ".tmp", key.group(1))
-    os.replace(STOCK_DMG + ".tmp", STOCK_DMG)
+    os.makedirs(os.path.dirname(dest_dmg), exist_ok=True)
+    log(f"Decrypting the {label} root filesystem...")
+    vfdecrypt.decrypt_dmg(enc, dest_dmg + ".tmp", key.group(1))
+    os.replace(dest_dmg + ".tmp", dest_dmg)
     os.remove(enc)
 
 
@@ -330,3 +350,61 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, 
     except OSError:
         pass
     return out
+
+
+def build_ios7(ipsw10, ipsw7, log, step, cancel, progress=None):
+    ok, why = can_build()
+    if not ok:
+        raise StepError(why)
+    os.makedirs(WORK, exist_ok=True)
+    step("Download Skeuse")
+    files = fetch_release(log, progress, cancel, ios7=True)
+    step("Unpacking iOS 7.1.2")
+    if not os.path.exists(STOCK_DMG_7):
+        _extract_stock_rootfs(ipsw7, log, keys_file=KEYS_FILE_7, dest_dmg=STOCK_DMG_7, label="iOS 7.1.2")
+    kc_stock = _ios10_parts(ipsw10, log, devices.SE)   # iOS 7 is SE-only
+    stock_owners = os.path.join(WORK, "ios7_owners.json")
+    try:
+        if not PURE:
+            _attach(STOCK_DMG_7, MNT7, True, log)
+            _attach(IOS10_DMG, MNT10, False, log)
+        else:
+            _unpack(STOCK_DMG_7, MNT7, stock_owners, log, cancel)
+            _unpack(IOS10_DMG, MNT10, None, log, cancel)
+        step("Packaging the Skeuse system")
+        owners = os.path.join(WORK, "owners_ios7.json")
+        p = Proc([sys.executable, os.path.join(R, "tools", "overlay.py"), "apply", "--overlay", files["overlay_ios7"], "--ios6", MNT7,
+                  "--ios10", MNT10, "--stage", STAGE_7, "--owners", owners], env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=3600) != 0:
+            raise StepError("Applying the Skeuse iOS 7 files failed.\n" + "\n".join(p.lines[-4:]))
+        p = Proc([sys.executable, os.path.join(R, "tools", "build_flash_image.py"), "--no-jb", "--staging", STAGE_7, "--owners", owners,
+                  "--stock-mount", MNT7] + (["--stock-owners", stock_owners] if PURE else []),
+                 cwd=R, env=env(), on_line=log, cancel=cancel)
+        if p.wait(timeout=3600) != 0:
+            raise StepError("Packaging the iOS 7 system files failed.\n" + "\n".join(p.lines[-4:]))
+        shutil.copyfile(os.path.join(R, "work", "flash", "data.tar"), DATA_TAR_7)
+    finally:
+        if not PURE:
+            _detach(MNT7)
+            _detach(MNT10)
+        else:
+            for d in (MNT7, MNT10):
+                shutil.rmtree(d, ignore_errors=True)
+                try:
+                    os.remove(d + ".done")
+                except OSError:
+                    pass
+    shutil.rmtree(STAGE_7, ignore_errors=True)
+    step("Packaging the kernel (AMFI + camera + sign-in fix)")
+    _kernel_im4p(files["kernel_ios7"], kc_stock["n69ap"], KERNEL_IM4P_7, log, cancel)
+    step("Building the iOS 7 disk image (this is the long one)")
+    p = Proc([sys.executable, os.path.join(R, "tools", "build_skeuse_ipsw.py"), "--stock-ipsw", ipsw10,
+              "--kernel-im4p", KERNEL_IM4P_7, "--out", OUT_IPSW_7], cwd=R, env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(OUT_IPSW_7):
+        raise StepError("Building the Skeuse iOS 7 IPSW failed.\n" + "\n".join(p.lines[-4:]))
+    open(REV_FILE_7, "w").write(BUILD_REV)
+    try:
+        os.remove(os.path.join(R, "work", "flash", "root.tar"))
+    except OSError:
+        pass
+    return OUT_IPSW_7
