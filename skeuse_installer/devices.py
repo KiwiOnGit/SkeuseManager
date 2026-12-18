@@ -1,6 +1,7 @@
 # Skeuse Manager - the phones Skeuse Manager knows: firmware, boards and kernel patches for each.
 # The iPhone SE (iPhone8,4) is the supported phone. The iPhone 6s (iPhone8,1) is experimental: its kernel deltas are
-# ported from the SE's (see skeuse-6s/README.md) and are not part of a Skeuse release yet, so they are read from disk.
+# ported from the SE's (Skeuse tools/port_kernel_n71.py) and come with the Skeuse release as kernel_n71 / kernel_n71m.
+# Releases made before that lack them; then they are read from disk (SKEUSE_6S_DELTAS) and checked against a sha256.
 import os
 import re
 
@@ -41,7 +42,7 @@ class Device:
         self.boards = boards            # {"n69ap": (cpid, bdid), ...}: DeviceClass in the BuildManifest
         self.ipsw10 = ipsw10            # the 10.2.1 IPSW the Skeuse IPSW is made from (SEP, iBoot, DeviceTree, kernel)
         self.ipsw1033, self.ipsw15 = ipsw1033, ipsw15
-        self.kernels = kernels          # {board: ("release", key) | ("file", name, sha256)}
+        self.kernels = kernels          # {board: ("release", key) | ("release", key, file name, sha256)}
         self.power_button = power_button  # "TOP" or "SIDE", for the DFU guide
         self.hw_step = hw_step          # Skeuse tool run on the staged rootfs for this phone's hardware, or None
         self.experimental = experimental
@@ -60,8 +61,8 @@ SE = Device("se", "iPhone SE (1st generation)", "iPhone SE", "iPhone8,4",
 IPHONE6S = Device("6s", "iPhone 6s", "iPhone 6s", "iPhone8,1",
                   {"n71ap": (0x8000, 0x04), "n71map": (0x8003, 0x04)},
                   S6_IPSW10, S6_IPSW1033, S6_IPSW15,
-                  {"n71ap": ("file", "skeuse-kernel-n71.delta", "69ec12de55ff0b8f72a352845867938c0e4943e585a545d0c70e220e410a3966"),
-                   "n71map": ("file", "skeuse-kernel-n71m.delta", "243ebfb806d519742fd4b076a17bed5860afa9dd4c3ca70d2c00bec8c102e693")},
+                  {"n71ap": ("release", "kernel_n71", "skeuse-kernel-n71.delta", "69ec12de55ff0b8f72a352845867938c0e4943e585a545d0c70e220e410a3966"),
+                   "n71map": ("release", "kernel_n71m", "skeuse-kernel-n71m.delta", "243ebfb806d519742fd4b076a17bed5860afa9dd4c3ca70d2c00bec8c102e693")},
                   "SIDE", hw_step="port_rootfs_6s.py", experimental=True)
 ALL = (SE, IPHONE6S)
 
@@ -103,21 +104,23 @@ def by_model(model):
 
 
 def deltas_dir():
-    """Where kernel deltas that are not in a Skeuse release live (SKEUSE_6S_DELTAS, else ../skeuse-6s/deltas)."""
+    """Where kernel deltas live when the Skeuse release lacks them (SKEUSE_6S_DELTAS, else ../skeuse-6s/deltas)."""
     return os.environ.get("SKEUSE_6S_DELTAS") or os.path.join(os.path.dirname(core.APP_DIR), "skeuse-6s", "deltas")
 
 
 def kernel_delta(dev, board, release_files):
-    """Path of the verified kernel delta for one board."""
+    """Path of the verified kernel delta for one board: the release's (checked by fetch_release), else a file on disk."""
     k = dev.kernels[board]
-    if k[0] == "release":
-        if k[1] not in release_files:
-            raise StepError(f"This Skeuse release has no kernel for {board}.")
+    if k[1] in release_files:
         return release_files[k[1]]
-    path = os.path.join(deltas_dir(), k[1])
+    if len(k) < 4:
+        raise StepError(f"This Skeuse release has no kernel for {board}.")
+    name, sha = k[2], k[3]
+    path = os.path.join(deltas_dir(), name)
     if not os.path.exists(path):
-        raise StepError(f"The {dev.short} kernel patch is missing: {path}\nSet SKEUSE_6S_DELTAS to the folder that holds {k[1]}.")
-    if core.hash_file(path, "sha256") != k[2]:
+        raise StepError(f"This Skeuse release has no {dev.short} kernel patch, and {path} is missing.\n"
+                        f"Use a newer Skeuse release, or set SKEUSE_6S_DELTAS to the folder that holds {name}.")
+    if core.hash_file(path, "sha256") != sha:
         raise StepError(f"The {dev.short} kernel patch {path} is not the expected file (checksum mismatch).")
     return path
 

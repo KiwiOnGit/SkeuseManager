@@ -109,10 +109,10 @@ def fetch_release(log, progress=None, cancel=None, release=None, release_url=Non
     core.download(url + "release.json", meta_path, cancel=cancel)
     meta = json.load(open(meta_path))
     files = {}
-    keys = ("tools", "overlay_ios7", "kernel_ios7") if ios7 else ("tools", "overlay", "kernel", "kernel_n69u")
+    keys = ("tools", "overlay_ios7", "kernel_ios7") if ios7 else ("tools", "overlay", "kernel", "kernel_n69u", "kernel_n71", "kernel_n71m")
     for key in keys:
         if key not in meta:
-            if key == "kernel_n69u":   # older releases only carry the n69 kernel
+            if key in ("kernel_n69u", "kernel_n71", "kernel_n71m"):   # older releases only carry the n69 kernel
                 continue
             raise StepError(f"Skeuse release {rel} does not include {key}.")
         a = meta[key]
