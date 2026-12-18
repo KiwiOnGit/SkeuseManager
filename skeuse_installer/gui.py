@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from . import core, restore, stages, updater
+from . import core, devices, restore, stages, updater
 
 APP_NAME = "Skeuse Manager"
 BG, CARD, SIDE = "#f4f5f8", "#ffffff", "#1d2029"
@@ -69,16 +69,19 @@ class Dialog(tk.Toplevel):
 
 class DfuWizard(Dialog):
     """The user's DFU timing: hold Top 3 s, Top+Home 10 s, release Top and keep Home 10 s."""
-    PHASES = [(3, "Hold the TOP (power) button", "Keep holding it."),
-              (10, "Keep holding TOP and also press and hold HOME", "Hold both buttons together."),
-              (10, "Let go of TOP, keep holding HOME", "Keep holding the Home button.")]
+    # The power button is on top of the iPhone SE and on the right side of the iPhone 6s (devices.Device.power_button).
 
     def __init__(self, app):
         super().__init__(app, "Put your iPhone into DFU mode", 500)
-        self.text("1. Connect the iPhone SE to this computer with a USB-A to Lightning cable.\n"
+        dev = devices.current()
+        pb = dev.power_button
+        self.PHASES = [(3, f"Hold the {pb} (power) button", "Keep holding it."),
+                       (10, f"Keep holding {pb} and also press and hold HOME", "Hold both buttons together."),
+                       (10, f"Let go of {pb}, keep holding HOME", "Keep holding the Home button.")]
+        self.text(f"1. Connect the {dev.short} to this computer with a USB-A to Lightning cable.\n"
                   "    (USB-C to Lightning cables don't work in DFU mode. Use a USB-A cable or a USB-A port adapter.)\n"
                   "2. Turn the phone completely off.\n"
-                  "3. Find the TOP button (power) and the round HOME button.\n\n"
+                  f"3. Find the {pb} button (power) and the round HOME button.\n\n"
                   "Press Start, then follow the countdown.")
         self.cv = tk.Canvas(self.body, width=180, height=180, bg=CARD, highlightthickness=0)
         self.num = self.phase = self.hint = None
@@ -316,45 +319,49 @@ class App(tk.Tk):
         self.banner_btn = ttk.Button(self.banner, text="Update now", style="Accent.TButton", command=self._install_update)
         self.banner_btn.pack(side="right")
         tk.Label(pg, text="Which iOS version would you like?", font=_font(28, "bold"), bg=BG, fg=INK, anchor="w").pack(fill="x", padx=40, pady=(36, 0))
-        tk.Label(pg, text="Pick the version to put on your iPhone SE, or to start one you installed before.",
+        tk.Label(pg, text="Pick your iPhone and the version to put on it, or to start one you installed before.",
                  font=_font(13), bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=40, pady=(4, 22))
         row = self._picker_row = tk.Frame(pg, bg=BG)
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
-        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
-        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.", "ios7.png", True)
-        self._more_lbl = tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
+        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True, devices.SE)
+        self._ios6_6s_card = self._ios_card(row, "6", "iOS 6.1.4", "Cellular doesn't work.", "ios6_6s.png", True, devices.IPHONE6S)
+        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.",
+                                         "ios7.png", True, devices.SE)
+        self._more_lbl = tk.Label(pg, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="w",
                                   justify="left")
+        self._more_lbl.pack(fill="x", padx=40, pady=(18, 0))
         self._refresh_picker()
 
     def _refresh_picker(self):
         self._ios7_card.pack_forget()
-        self._more_lbl.pack_forget()
         if self.state.get("beta_images", False):
             self._ios7_card.pack(side="left", anchor="n", padx=(0, 20))
-        self._more_lbl.pack(side="left", padx=30, anchor="n", pady=40)
+        # One card per phone and version: keep the window wide enough to show every card.
+        self._picker_row.update_idletasks()
+        self.minsize(max(900, self._picker_row.winfo_reqwidth() + 80), 700)
 
-    def _ios_card(self, row, ver, title, blurb, img, enabled):
+    def _ios_card(self, row, ver, title, blurb, img, enabled, dev):
         card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2" if enabled else "")
         card.pack(side="left", anchor="n", padx=(0, 20))
         try:
             im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", img))
-            self._ios_imgs[ver] = im.zoom(2).subsample(3)
-            tk.Label(card, image=self._ios_imgs[ver], bg=CARD).pack(side="left")
+            self._ios_imgs[(ver, dev.key)] = im.zoom(2).subsample(3)
+            tk.Label(card, image=self._ios_imgs[(ver, dev.key)], bg=CARD).pack(side="left")
         except tk.TclError:
             pass
         txt = tk.Frame(card, bg=CARD)
         txt.pack(side="left", padx=(26, 10), anchor="n", pady=(40, 0))
         tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
-        tk.Label(txt, text="iPhone SE (1st generation)", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
+        tk.Label(txt, text=dev.name, font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
         tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
         btn = ttk.Button(txt, text="Select" if enabled else "Coming soon", style="Accent.TButton",
-                         command=(lambda: self._choose_ios(ver)) if enabled else None, state="normal" if enabled else "disabled")
+                         command=(lambda: self._choose_ios(ver, dev)) if enabled else None, state="normal" if enabled else "disabled")
         btn.pack(anchor="w", pady=(18, 0))
         if enabled:
             for w in (card,) + tuple(card.winfo_children()):
                 if not isinstance(w, ttk.Button):
-                    w.bind("<Button-1>", lambda e: self._choose_ios(ver))
+                    w.bind("<Button-1>", lambda e: self._choose_ios(ver, dev))
         return card
 
     def _ios_text(self, s):
@@ -389,7 +396,9 @@ class App(tk.Tk):
                 w.place(**{k: v for k, v in info.items() if k != "in"})
         self._hidden = []
 
-    def _choose_ios(self, ver):
+    def _choose_ios(self, ver, dev=None):
+        dev = dev or devices.current(self.state)
+        prev_dev = self.state.get("device")
         if ver == "7":
             d = Dialog(self, "iOS 7 is an experimental beta", 460)
             d.text("iOS 7.1.2 for iPhone SE is still experimental (Skeuse v1.2.0: GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
@@ -402,7 +411,7 @@ class App(tk.Tk):
             mode = self._activation_dialog(stages.ACTIVATION_INFO)
             if not mode:
                 return
-            enh = self._enhancements_dialog()
+            enh = self._enhancements_dialog(dev)
             if enh is None:
                 return
             self.state.set("mode", mode)
@@ -410,14 +419,18 @@ class App(tk.Tk):
             self._mode_picked = True
         else:
             self._mode_picked = False
+        shown_dev = devices.current(self.state)   # the phone the welcome text was written for
+        devices.select(dev, self.state)
         prev = self.state.get("ios")
         self.state.set("ios", ver)
-        if prev and prev != ver:
+        if (prev and prev != ver) or (prev_dev and prev_dev != dev.key):   # another phone needs its own IPSW: start over
             for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
                 self.state.set(k, 0 if k == "step" else False)
             self._welcome()
+        elif shown_dev is not dev:
+            self._welcome()
         self.skipped = set(stages.skipped(self.state))
-        self.title_lbl.config(text=f"Put iOS {ver} on your iPhone SE")
+        self.title_lbl.config(text=f"Put iOS {ver} on your {devices.current(self.state).short}")
         self._draw_steps()
         self.picker.place_forget()
         self._restore_main()
@@ -611,9 +624,9 @@ class App(tk.Tk):
                 w.destroy()
                 setattr(self, nm, None)
         resume = int(self.state.get("step", 0) or 0)
-        self.title_lbl.config(text="Put iOS 6 on your iPhone SE")
+        self.title_lbl.config(text=f"Put iOS 6 on your {devices.current(self.state).short}")
         self.sub_lbl.config(text="Before you start:\n"
-                                 "•  Have your iPhone SE (1st generation) and a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode).\n"
+                                 f"•  Have your {devices.current(self.state).name} and a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode).\n"
                                  "•  Free about 15 GB on this computer and stay online.\n"
                                  "•  Everything on the phone is erased. Back it up first.\n"
                                  "•  Have an Apple ID ready: you sign in to iCloud on the phone for iMessage and FaceTime.\n"
@@ -726,7 +739,7 @@ class App(tk.Tk):
         ver = self.skeuse_update_info["version"] if self.skeuse_update_info else "the latest release"
         if not self._dialog(
             "Update Skeuse without erasing",
-            f"This updates your iPhone SE to Skeuse {ver} in place.\n\n"
+            f"This updates your {devices.current(self.state).short} to Skeuse {ver} in place.\n\n"
             "•  Only Skeuse system files and the kernel are updated.\n"
             "•  Your apps, photos, settings, activation, and Cydia tweaks are kept.\n"
             "•  You'll be guided into DFU mode once to apply the update.",
@@ -823,7 +836,12 @@ class App(tk.Tk):
             return self.state.get("mode")
         return self._ask(self._activation_dialog, options)
 
-    def _enhancements_dialog(self):
+    # Enhancements a phone cannot do without: the 6s's full-screen app fix is itself a tweak.
+    REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Required for Calculator and Notes in both display modes."}}
+
+    def _enhancements_dialog(self, dev=None):
+        dev = dev or devices.current(self.state)
+        required = self.REQUIRED_ENHANCEMENTS.get(dev.key, {})
         d = Dialog(self, "Choose Skeuse enhancements", 560)
         d.text("Choose which built-in Skeuse enhancements to enable on first boot.\n"
                "You can toggle any of these later on the phone in Settings → Skeuse.")
@@ -831,19 +849,27 @@ class App(tk.Tk):
         vars_map = {}
         box = tk.Frame(d.body, bg=CARD)
         box.pack(fill="x", pady=(6, 8))
-        for key, label, desc in stages.ENHANCEMENTS:
-            v = tk.BooleanVar(value=bool(saved.get(key, True)))
+        options = stages.ENHANCEMENTS
+        if dev.key == "6s":
+            options = [("fullscreen", "Full-Screen Apps",
+                        "Use the full iPhone 6s display. Turn off for the original iOS 6 layout with black borders."),
+                       *options]
+        for key, label, desc in options:
+            v = tk.BooleanVar(value=True if key in required else bool(saved.get(key, True)))
             vars_map[key] = v
             row = tk.Frame(box, bg=CARD)
             row.pack(fill="x", pady=2)
             tk.Checkbutton(row, text=label, variable=v, bg=CARD, fg=INK, activebackground=CARD,
-                           font=_font(12, "bold"), anchor="w").pack(anchor="w")
+                           font=_font(12, "bold"), anchor="w",
+                           state="disabled" if key in required else "normal").pack(anchor="w")
+            if key in required:
+                desc = f"{desc}. {required[key]}"
             tk.Label(row, text="    " + desc, font=_font(10), bg=CARD, fg=MUTED,
                      anchor="w", justify="left", wraplength=500).pack(anchor="w")
         d.buttons([("Back", False, False), ("Continue", True, True)])
         if not d.show():
             return None
-        return {k: v.get() for k, v in vars_map.items()}
+        return {k: True if k in required else v.get() for k, v in vars_map.items()}
 
     def _activation_dialog(self, options):
         d = Dialog(self, "How should the phone be activated?", 720)

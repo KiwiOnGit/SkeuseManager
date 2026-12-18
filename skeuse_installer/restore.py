@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from . import core
+from . import core, devices
 from .core import Cancelled, Proc, StepError
 
 BOOTARGS_SKEUSE = "debug=0x14e wdt=-1 amfi_get_out_of_my_way=1 cs_enforcement_disable=1"
@@ -84,11 +84,21 @@ class Restorer:
             raise StepError("USB_PERMISSION")
         for _ in range(12):  # the phone drops off USB for a moment between steps; give it time before asking
             if core.device_mode() in ("dfu", "pwned-dfu"):
+                self.check_model()
                 return
             time.sleep(0.5)
         self.c.ui.dfu_wizard()  # blocks until the device shows up in DFU or the user cancels
         if core.device_mode() not in ("dfu", "pwned-dfu"):
             raise StepError("The phone did not enter DFU mode.")
+        self.check_model()
+
+    def check_model(self):
+        """Refuse to send one phone's firmware to another (an SE and a 6s look alike in DFU)."""
+        want = devices.current(self.c.state)
+        got, board, _ = devices.connected()
+        if got is not None and got is not want:
+            raise StepError(f"The phone in DFU mode is an {got.name} ({board}), but this run is for an {want.name}. "
+                            "Nothing was sent to it.")
 
     def pwn(self):
         """DFU -> pwned DFU (checkm8). Retries here, without redoing earlier steps, until it works or the user stops."""

@@ -35,7 +35,7 @@ if [ "$(uname -s)" = Linux ]; then  # menu entry with the app icon, user-level (
 [Desktop Entry]
 Type=Application
 Name=Skeuse Manager
-Comment=Put iOS 6 on an iPhone SE
+Comment=Set up and boot legacy iOS on an iPhone SE or iPhone 6s
 Exec=$HERE/launch.sh
 Icon=$HERE/assets/icon.png
 Terminal=false

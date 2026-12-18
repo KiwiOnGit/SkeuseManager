@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import time
 
-from . import build, core, phone, ramdisk, restore, toolchain, updater
+from . import build, core, devices, phone, ramdisk, restore, toolchain, updater
 from .core import Cancelled, Proc, StepError
 
 RELEASE_STAMP = "private/etc/skeuse-release.json"
@@ -231,10 +231,16 @@ def _extract_im4p_and_im4m(kc_bytes, work_dir, log, cancel):
 
 def prepare_kernel_update(phone_kc_bytes, board, files, kc_stock, work_dir, log, cancel):
     """Build the new kernelcache IMG4 for `board`. Returns new bytes if changed, else None."""
-    delta_key = "kernel_n69u" if (board == "n69uap" and "kernel_n69u" in files) else "kernel"
-    stock_board = "n69uap" if (delta_key == "kernel_n69u" and "n69uap" in kc_stock) else "n69ap"
+    dev, _ = devices.by_model(board)
+    dev = dev or devices.SE
+    if dev is devices.SE:   # older releases carry only the n69 kernel; it is used for both SE boards then
+        delta_key = "kernel_n69u" if (board == "n69uap" and "kernel_n69u" in files) else "kernel"
+        stock_board = "n69uap" if (delta_key == "kernel_n69u" and "n69uap" in kc_stock) else "n69ap"
+        delta = files[delta_key]
+    else:
+        delta, stock_board = devices.kernel_delta(dev, board, files), board
     new_im4p_path = os.path.join(work_dir, "new_kernel.im4p")
-    build._kernel_im4p(files[delta_key], kc_stock[stock_board], new_im4p_path, log, cancel)
+    build._kernel_im4p(delta, kc_stock[stock_board], new_im4p_path, log, cancel)
     new_im4p = open(new_im4p_path, "rb").read()
 
     if phone_kc_bytes:
@@ -539,10 +545,19 @@ def update_phone(c, release_info=None):
         if b"6.1.4" not in sv and b"10B350" not in sv:
             raise StepError("The connected phone does not look like Skeuse (iOS 6.1.4). Aborting so nothing is damaged.")
 
-        # Detect board model (n69ap vs n69uap)
+        # Detect board model (n69ap / n69uap; n71ap / n71map on an iPhone 6s)
         rc, model_out = rd.run("sysctl -n hw.model 2>/dev/null || device_infos 2>/dev/null || true", timeout=20)
-        board = "n69uap" if "n69u" in model_out.lower() else "n69ap"
+        dev, board = None, None
+        for tok in re.findall(r"[A-Za-z0-9]+", model_out or ""):
+            dev, board = devices.by_model(tok)
+            if dev:
+                break
+        if not dev:
+            dev, board = devices.SE, ("n69uap" if "n69u" in (model_out or "").lower() else "n69ap")
         c.log(f"Detected board: {board}")
+        if dev.experimental:
+            raise StepError(f"Updating Skeuse in place is not supported on the {dev.short} yet "
+                            "(no Skeuse release has its kernel). Install it again instead.")
 
         # Check hacktivation state on /mnt1/usr/libexec/lockdownd
         rc, hact_bytes = rd.run(f"dd if=/mnt1{phone.LOCKDOWND} bs=1 skip={phone.HACT_OFFSET} count=2 2>/dev/null", timeout=20, raw=True)
@@ -593,12 +608,12 @@ def update_phone(c, release_info=None):
 
         # Always need iOS 10 IPSW for kernel delta check/apply
         ipsw10 = toolchain.ensure_ipsw(
-            toolchain.IPSW10,
+            toolchain.fw("10", dev),
             lambda d, t, r: c.progress(int(d * 100 / t) if t else None, f"iOS 10.2.1  {d / 1e6:,.0f} / {t / 1e6:,.0f} MB"),
             c.cancel,
         )
         os.makedirs(build.WORK, exist_ok=True)
-        kc_stock = build._ios10_parts(ipsw10, c.log)
+        kc_stock = build._ios10_parts(ipsw10, c.log, dev)
         new_kc_bytes = prepare_kernel_update(phone_kc_bytes, board, files, kc_stock, tmp_work, c.log, c.cancel)
 
         ipsw6 = None

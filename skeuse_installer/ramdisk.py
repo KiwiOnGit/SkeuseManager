@@ -43,7 +43,7 @@ def _patch_kit(d):
         # Never block on interactive sudo package installs inside Skeuse Manager
         ('install_depends() {\n    rm -f "../saved/firstrun"',
          'install_depends() {\n    if [[ $skeuse_dfu_only == 1 ]]; then\n        error "Missing required system tools. Install curl, git, xxd, zip, unzip, openssh-client, and usbmuxd, then try again."\n    fi\n    rm -f "../saved/firstrun"'),
-        # Skeuse Manager always puts the iPhone SE in DFU before launching restore.sh; skip Normal-mode
+        # Skeuse Manager always puts the phone in DFU before launching restore.sh; skip Normal-mode
         # ideviceinfo detection so another connected device (or a Skeuse-booted SE spoofing iPhone5,2) is never picked.
         ('    else\n        log "Finding device in Normal mode..."',
          '    elif [[ $skeuse_dfu_only == 1 ]]; then\n        log "Skipping Normal mode check (DFU mode)..."\n    else\n        log "Finding device in Normal mode..."'),
