@@ -143,9 +143,10 @@ def step_prep(c):
     # Which phone: needs pymobiledevice3 (just installed) for a phone in normal mode; DFU/Recovery works without it.
     c.dev = devices.detect_and_select(c.state, c.log)
     if c.dev.experimental:
-        if not c.ui.confirm(f"{c.dev.name}: experimental",
-                            f"Skeuse on the {c.dev.short} has never been tested. The kernel patch is ported from the iPhone SE "
-                            "and may not start, and touch, Wi-Fi or sensors may not work.\n\nContinue only with a phone you can erase.",
+        if not c.ui.confirm(f"Set up {c.dev.name}",
+                            "iOS 6.1.4 has been tested on the Samsung A9 model (N71AP). "
+                            "The TSMC model (N71mAP) is untested. Cellular doesn't work.\n\n"
+                            "Setup erases everything on this phone. Back up first.",
                             "Continue"):
             raise Cancelled()
     c.subs(prep_subs())   # the list depends on the phone (an iPhone 6s also needs the SE's 10.2.1)

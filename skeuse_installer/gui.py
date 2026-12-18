@@ -325,8 +325,7 @@ class App(tk.Tk):
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
         self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True, devices.SE)
-        self._ios6_6s_card = self._ios_card(row, "6", "iOS 6.1.4", "Experimental. Bluetooth and cellular "
-                                            "don't work yet.", "ios6_6s.png", True, devices.IPHONE6S)
+        self._ios6_6s_card = self._ios_card(row, "6", "iOS 6.1.4", "Cellular doesn't work.", "ios6_6s.png", True, devices.IPHONE6S)
         self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.",
                                          "ios7.png", True, devices.SE)
         self._more_lbl = tk.Label(pg, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="w",

@@ -1,5 +1,5 @@
 # Skeuse Manager - the phones Skeuse Manager knows: firmware, boards and kernel patches for each.
-# The iPhone SE (iPhone8,4) is the supported phone. The iPhone 6s (iPhone8,1) is experimental: its kernel deltas are
+# iOS 6.1.4 runs on the SE and 6s. iOS 7.1.2 is SE-only. The 6s kernel deltas are
 # ported from the SE's (Skeuse tools/port_kernel_n71.py) and come with the Skeuse release as kernel_n71 / kernel_n71m.
 # Releases made before that lack them; then they are read from disk (SKEUSE_6S_DELTAS) and checked against a sha256.
 import os

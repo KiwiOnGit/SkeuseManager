@@ -1,8 +1,13 @@
 # Skeuse Manager
 
-Set up and boot **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** — legacy iOS versions on hardware that was never meant to run them. Currently supports **iOS 6.1.4** and **iOS 7.1.2** on the **iPhone SE (1st generation)**, with **future device support** and more devices and processors coming soon. Runs on macOS and Linux.
+Skeuse Manager sets up and boots **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** on the **iPhone SE (1st generation)** and **iPhone 6s**. It runs on macOS and Linux.
 
-![Choose an iOS version](docs/picker.png)
+| Device | iOS versions |
+|---|---|
+| iPhone SE (1st generation) | 6.1.4 and 7.1.2 |
+| iPhone 6s | 6.1.4 |
+
+On the iPhone 6s, iOS 6.1.4 has been tested on the Samsung A9 model (`N71AP`). The TSMC model (`N71mAP`) is untested. Cellular doesn't work.
 
 ## What it does
 
@@ -17,9 +22,13 @@ Set up and boot **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** — legacy iOS
 ./launch.sh          # or open "Skeuse Manager.app" on macOS
 ```
 
-It uses your system Python if it has Tk; otherwise it fetches a private one. You need a supported device (currently iPhone SE 1st gen, with future devices coming soon), a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
+It uses your system Python if it has Tk; otherwise it fetches a private one. You need one of the phones listed above, a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
 
 ![Settings](docs/settings.png)
+
+### Building for iPhone 6s
+
+Use macOS for the full 6s build. Set `SKEUSE_REPO` to a Skeuse checkout containing `tools/port_rootfs_6s.py`. If the release lacks the 6s kernel patches, set `SKEUSE_6S_DELTAS` to the directory containing `skeuse-kernel-n71.delta` and `skeuse-kernel-n71m.delta`. In-place updates are unavailable on the 6s.
 
 ## What gets downloaded
 
