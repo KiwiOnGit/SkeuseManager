@@ -837,7 +837,7 @@ class App(tk.Tk):
         return self._ask(self._activation_dialog, options)
 
     # Enhancements a phone cannot do without: the 6s's full-screen app fix is itself a tweak.
-    REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Needed on the iPhone 6s for full-screen apps."}}
+    REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Required for Calculator and Notes in both display modes."}}
 
     def _enhancements_dialog(self, dev=None):
         dev = dev or devices.current(self.state)
@@ -849,7 +849,12 @@ class App(tk.Tk):
         vars_map = {}
         box = tk.Frame(d.body, bg=CARD)
         box.pack(fill="x", pady=(6, 8))
-        for key, label, desc in stages.ENHANCEMENTS:
+        options = stages.ENHANCEMENTS
+        if dev.key == "6s":
+            options = [("fullscreen", "Full-Screen Apps",
+                        "Use the full iPhone 6s display. Turn off for the original iOS 6 layout with black borders."),
+                       *options]
+        for key, label, desc in options:
             v = tk.BooleanVar(value=True if key in required else bool(saved.get(key, True)))
             vars_map[key] = v
             row = tk.Frame(box, bg=CARD)

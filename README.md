@@ -26,6 +26,10 @@ It uses your system Python if it has Tk; otherwise it fetches a private one. You
 
 ![Settings](docs/settings.png)
 
+### iPhone 6s display
+
+Leave **Full-Screen Apps** on during setup to fill the display, or turn it off for the original iOS 6 layout with black borders. You can change this later in **Settings → Skeuse**. Quit and reopen apps or tap **Respring** to apply the change.
+
 ### Building for iPhone 6s
 
 Use macOS for the full 6s build. Set `SKEUSE_REPO` to a Skeuse checkout containing `tools/port_rootfs_6s.py`. If the release lacks the 6s kernel patches, set `SKEUSE_6S_DELTAS` to the directory containing `skeuse-kernel-n71.delta` and `skeuse-kernel-n71m.delta`. In-place updates are unavailable on the 6s.

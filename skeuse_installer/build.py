@@ -52,8 +52,9 @@ def build_rev(dev=None):
     dev = dev or devices.current()
     if dev is devices.SE:
         return BUILD_REV
-    pins = "".join(k[2][:8] for k in dev.kernels.values() if k[0] == "file")
-    return f"{BUILD_REV}-{dev.key}-{pins}"
+    # A 6s image built before the display controls cannot honour the installer's switch.
+    pins = "".join(k[3][:8] for k in dev.kernels.values() if len(k) >= 4)
+    return f"{BUILD_REV}-{dev.key}-{pins}-display1"
 
 
 def own_tree():
