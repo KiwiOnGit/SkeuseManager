@@ -52,9 +52,9 @@ def build_rev(dev=None):
     dev = dev or devices.current()
     if dev is devices.SE:
         return BUILD_REV
-    # A 6s image built before the display controls cannot honour the installer's switch.
+    # Invalidate cached 6s images built before the display controls, linen and Weather layout fixes.
     pins = "".join(k[3][:8] for k in dev.kernels.values() if len(k) >= 4)
-    return f"{BUILD_REV}-{dev.key}-{pins}-display1"
+    return f"{BUILD_REV}-{dev.key}-{pins}-display3"
 
 
 def own_tree():
