@@ -51,5 +51,6 @@ Fetched on first run into `data/`:
 ## Credits
 
 - **[KiwiOnGit](https://github.com/KiwiOnGit)** — Maintainer
-- **[erhoof](https://github.com/erhoof)** — Contributor (Skeuse PRs #3–#6: iOS 6 FSEvents RPC timeout, `launchd` log mask fix, A9 Metal `IOSurface` alignment, and workqueue QoS/overcommit translation)
-- **[TJDownchurch](https://github.com/TJDownchurch)** — Contributor (PR #14: `/bin/launchctl` boot-args gate patch, `sshd` host key generation, and iOS 15 SSH ramdisk `mount_hfs` fix)
+- **[erhoof](https://github.com/erhoof)** — Contributor (Skeuse: cellular support, SMS and mobile data, iOS 6 FSEvents RPC timeout, `launchd` log mask fix, A9 Metal `IOSurface` alignment, workqueue QoS/overcommit translation, rear camera autofocus and stills)
+- **[nickshanks347](https://github.com/nickshanks347)** — Contributor (iPhone 6s support in Skeuse Manager and the Skeuse 6s port: kernel patches, camera, Bluetooth, microphone, full-screen apps)
+- **[TJDownchurch](https://github.com/TJDownchurch)** — Contributor (Skeuse: Touch ID and passcode, touch recovery after wake, 60 fps OpenGL, faster H.264 decoder, AVWriter fix, `/bin/launchctl` boot-args gate patch, `sshd` host key generation, iOS 15 SSH ramdisk `mount_hfs` fix)
