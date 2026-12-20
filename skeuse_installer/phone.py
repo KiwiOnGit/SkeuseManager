@@ -3,6 +3,7 @@
 import asyncio
 import os
 import plistlib
+import re
 import socket
 import subprocess
 import time
@@ -317,17 +318,37 @@ def hacktivate(ssh, log):
 
 # Veteris (App Store workaround), fetched from its author's repo at install time.
 # AppSync Unified, MobileSubstrate and PreferenceLoader are already part of the Skeuse image.
-VETERIS_REPO = "http://repo.victorlobe.me/debs/"
-VETERIS_DEBS = (
-    ("com.victorlobe.veterishelper_1.3.2_iphoneos-arm.deb", "0c58b54bcd53981de27596d42f6939182756b359a740e4deeca006adacc41ec3"),
-    ("com.victorlobe.veteris_4.1.3_iphoneos-arm.deb", "b98d8c21b3b57999687e6806df1acdd394ed2e594d0f8a795675416b8648b2b9"),
-)
+VETERIS_REPO = "http://repo.victorlobe.me/"
+VETERIS_PACKAGES = ("com.victorlobe.veterishelper", "com.victorlobe.veteris")  # helper first
+
+
+def _deb_version(v):
+    return tuple(int(n) for n in re.findall(r"\d+", v))
+
+
+def _latest_veteris_debs():
+    try:
+        index = core.http_get(VETERIS_REPO + "Packages").decode("utf-8", "replace")
+    except Exception as e:
+        raise StepError(f"Could not read the Veteris repo ({e}). Check your internet connection and try again.")
+    best = {}
+    for block in index.split("\n\n"):
+        f = dict(l.split(": ", 1) for l in block.splitlines() if ": " in l and not l[:1].isspace())
+        name = f.get("Package")
+        if name in VETERIS_PACKAGES and "Filename" in f and "SHA256" in f:
+            if name not in best or _deb_version(f.get("Version", "")) > _deb_version(best[name].get("Version", "")):
+                best[name] = f
+    missing = [n for n in VETERIS_PACKAGES if n not in best]
+    if missing:
+        raise StepError("The Veteris repo does not list " + ", ".join(missing) + ".")
+    return [(best[n]["Filename"].removeprefix("./"), best[n]["SHA256"]) for n in VETERIS_PACKAGES]
 
 
 def fetch_veteris(progress=None, cancel=None):
     d = os.path.join(core.DATA, "apps")
     os.makedirs(d, exist_ok=True)
-    return [core.download(VETERIS_REPO + n, os.path.join(d, n), "sha256", h, progress, cancel) for n, h in VETERIS_DEBS]
+    return [core.download(VETERIS_REPO + path, os.path.join(d, os.path.basename(path)), "sha256", h, progress, cancel)
+            for path, h in _latest_veteris_debs()]
 
 
 def install_veteris(ssh, debs, log):
