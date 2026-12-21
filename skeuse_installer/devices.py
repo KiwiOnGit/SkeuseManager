@@ -1,6 +1,7 @@
 # Skeuse Manager - the phones Skeuse Manager knows: firmware, boards and kernel patches for each.
-# iOS 6.1.4 runs on the SE and 6s. iOS 7.1.2 is SE-only. The 6s kernel deltas are
+# iOS 6.1.4 runs on the SE, the 6s and the 6s Plus. iOS 7.1.2 is SE-only. The 6s kernel deltas are
 # ported from the SE's (Skeuse tools/port_kernel_n71.py) and come with the Skeuse release as kernel_n71 / kernel_n71m.
+# The 6s Plus kernelcaches (n66 / n66m) differ from the 6s's only in __PRELINK_INFO, so the same deltas patch them.
 # Releases made before that lack them; then they are read from disk (SKEUSE_6S_DELTAS) and checked against a sha256.
 import os
 import re
@@ -33,6 +34,18 @@ S6_IPSW15 = dict(
     name="iPhone_4.7_15.8.8_19H422_Restore.ipsw",
     url="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77510/5D4563BF-445C-4D8D-AF56-0BAC336265F3/iPhone_4.7_15.8.8_19H422_Restore.ipsw",
     sha1="b8d93af9335b4182cf4ed5160cf4ca63e25d131a", size=5270350276, label="iOS 15.8.8 for iPhone 6s")
+S6P_IPSW10 = dict(
+    name="iPhone_5.5_10.2.1_14D27_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.2.1/031-96800-20170112-6151CD56-D81D-11E6-A447-F501D55B5B9D/iPhone_5.5_10.2.1_14D27_Restore.ipsw",
+    sha1="3789e2d4ce7788300c494682b9b2d3aef7c7541e", size=2683716466, label="iOS 10.2.1 for iPhone 6s Plus")
+S6P_IPSW1033 = dict(
+    name="iPhone_5.5_10.3.3_14G60_Restore.ipsw",
+    url="http://appldnld.apple.com/ios10.3.3/091-23338-20170719-CA990FD6-6977-11E7-AE41-3B9100BA0AE3/iPhone_5.5_10.3.3_14G60_Restore.ipsw",
+    sha1="1831927426a74d28a9eb073f4e5403fd1f8a97c2", size=2852791665, label="iOS 10.3.3 for iPhone 6s Plus")
+S6P_IPSW15 = dict(
+    name="iPhone_5.5_15.8.8_19H422_Restore.ipsw",
+    url="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77536/9EE30DC1-EC4B-47CE-A002-24CD6B18947D/iPhone_5.5_15.8.8_19H422_Restore.ipsw",
+    sha1="e44b9964d6a1cdaf8f3ed5d1675959da806301cf", size=5427724348, label="iOS 15.8.8 for iPhone 6s Plus")
 
 
 class Device:
@@ -64,7 +77,15 @@ IPHONE6S = Device("6s", "iPhone 6s", "iPhone 6s", "iPhone8,1",
                   {"n71ap": ("release", "kernel_n71", "skeuse-kernel-n71.delta", "69ec12de55ff0b8f72a352845867938c0e4943e585a545d0c70e220e410a3966"),
                    "n71map": ("release", "kernel_n71m", "skeuse-kernel-n71m.delta", "243ebfb806d519742fd4b076a17bed5860afa9dd4c3ca70d2c00bec8c102e693")},
                   "SIDE", hw_step="port_rootfs_6s.py", experimental=True)
-ALL = (SE, IPHONE6S)
+# The 6s Plus kernelcaches (n66 / n66m) are byte-identical to the 6s's (n71 / n71m) except __PRELINK_INFO,
+# so the same Skeuse kernel deltas patch them.
+IPHONE6SPLUS = Device("6splus", "iPhone 6s Plus", "iPhone 6s Plus", "iPhone8,2",
+                      {"n66ap": (0x8000, 0x06), "n66map": (0x8003, 0x06)},
+                      S6P_IPSW10, S6P_IPSW1033, S6P_IPSW15,
+                      {"n66ap": ("release", "kernel_n71", "skeuse-kernel-n71.delta", "69ec12de55ff0b8f72a352845867938c0e4943e585a545d0c70e220e410a3966"),
+                       "n66map": ("release", "kernel_n71m", "skeuse-kernel-n71m.delta", "243ebfb806d519742fd4b076a17bed5860afa9dd4c3ca70d2c00bec8c102e693")},
+                      "SIDE", hw_step="port_rootfs_6splus.py", experimental=True)
+ALL = (SE, IPHONE6S, IPHONE6SPLUS)
 
 # The SE's 10.2.1 system image is the base the Skeuse overlay was made against (it checks every file it takes from it),
 # so every phone needs it, whatever its own 10.2.1 IPSW is.
