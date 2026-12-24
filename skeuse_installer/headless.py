@@ -1,5 +1,5 @@
 # Skeuse Manager - build the IPSW without the GUI or a phone (used to test a release): python3 skeuse_installer.py --build-only
-# SKEUSE_DEVICE=6s builds for the iPhone 6s (with SKEUSE_REPO set to a Skeuse checkout that supports it).
+# SKEUSE_DEVICE=6s builds for the iPhone 6s, SKEUSE_DEVICE=6splus for the iPhone 6s Plus (default: the iPhone SE).
 import threading
 
 from . import build, core, devices, toolchain

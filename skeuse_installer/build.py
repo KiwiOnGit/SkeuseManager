@@ -1,6 +1,7 @@
 # Skeuse Manager - builds the Skeuse (iOS 6.1.4 for iPhone SE, experimentally iPhone 6s) IPSW.
 # Everything comes from the Skeuse GitHub release plus the user's own Apple firmware: the release holds the Skeuse tools and an
 # overlay (Skeuse's own files and binary patches against iOS 6.1.4 / 10.2.1).
+import hashlib
 import json
 import os
 import plistlib
@@ -13,7 +14,7 @@ from . import core, devices, toolchain
 from .core import Proc, StepError
 
 SKEUSE_REPO = "KiwiOnGit/Skeuse"
-RELEASE = "v1.2.9"
+RELEASE = "v1.3.0"
 RELEASE_URL = os.environ.get("SKEUSE_RELEASE_URL") or f"https://github.com/{SKEUSE_REPO}/releases/download/{RELEASE}/"
 
 R = core.REPO
@@ -48,13 +49,37 @@ def out_ipsw(dev=None):
     return OUT_IPSW if dev is devices.SE else os.path.join(core.IPSW_DIR, f"SkeuSE_iPhone{dev.key}_iOS6_14D27.ipsw")
 
 
+def tools_digest():
+    """Short digest of the Skeuse checkout's tools/ tree (own tree only)."""
+    h = hashlib.sha1()
+    root = os.path.join(R, "tools")
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".git"))
+        for name in sorted(filenames):
+            if name.endswith((".pyc", ".pyo")) or name == ".DS_Store":
+                continue
+            path = os.path.join(dirpath, name)
+            if not os.path.isfile(path):
+                continue
+            h.update(os.path.relpath(path, root).encode() + b"\0")
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
 def build_rev(dev=None):
     dev = dev or devices.current()
-    if dev is devices.SE:
-        return BUILD_REV
-    # A 6s image built before the display controls cannot honour the installer's switch.
-    pins = "".join(k[3][:8] for k in dev.kernels.values() if len(k) >= 4)
-    return f"{BUILD_REV}-{dev.key}-{pins}-display1"
+    rev = BUILD_REV
+    if dev is not devices.SE:
+        # Invalidate cached 6s images built before the display controls, linen and Weather layout fixes.
+        pins = "".join(k[3][:8] for k in dev.kernels.values() if len(k) >= 4)
+        rev = f"{BUILD_REV}-{dev.key}-{pins}-display3"
+    if own_tree():
+        # SKEUSE_REPO: the IPSW is built from that checkout's tools, so a change to them must rebuild it.
+        rev += "-t" + tools_digest()
+    return rev
 
 
 def own_tree():
@@ -267,12 +292,12 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, 
     ok, why = can_build()
     if not ok:
         raise StepError(why)
-    if dev.hw_step and not own_tree():
-        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
-                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
     os.makedirs(WORK, exist_ok=True)
     step("Download Skeuse")
     files = fetch_release(log, progress, cancel)
+    if dev.hw_step and not os.path.exists(os.path.join(R, "tools", dev.hw_step)):
+        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
+                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
     # other phones: find and verify their kernel deltas now, before the long steps (the SE's come with the release)
     deltas = {} if dev is devices.SE else {b: devices.kernel_delta(dev, b, files) for b in dev.boards}
     step("Unpacking iOS 6.1.4")

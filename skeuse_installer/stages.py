@@ -77,6 +77,12 @@ ENHANCEMENTS = [
     ("tweaks",   "Cydia Substrate / Tweaks",   "Loads MobileSubstrate tweaks with crash-loop guard"),
 ]
 
+# Shown before an experimental phone is erased: what has actually been tested on hardware.
+EXPERIMENTAL_NOTES = {
+    "6s": "iOS 6.1.4 has been tested on the Samsung A9 model (N71AP). The TSMC model (N71mAP) is untested.",
+    "6splus": "iOS 6.1.4 has been tested on the Samsung A9 model (N66AP). The TSMC model (N66mAP) is untested.",
+}
+
 ACTIVATION_INFO = [
     ("Activation", "activation",
      "Uses your phone's real activation from Apple.\n\n"
@@ -145,9 +151,10 @@ def step_prep(c):
     if ios7 and c.dev is not devices.SE:
         raise StepError(f"iOS 7.1.2 is only supported on iPhone SE (detected {c.dev.name}).")
     if c.dev.experimental:
+        note = EXPERIMENTAL_NOTES.get(c.dev.key, "")
         if not c.ui.confirm(f"Set up {c.dev.name}",
-                            "iOS 6.1.4 has been tested on the Samsung A9 model (N71AP). "
-                            "The TSMC model (N71mAP) is untested. Cellular doesn't work.\n\n"
+                            (note + " " if note else "") +
+                            "Cellular doesn't work.\n\n"
                             "Setup erases everything on this phone. Back up first.",
                             "Continue"):
             raise Cancelled()

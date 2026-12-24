@@ -326,6 +326,8 @@ class App(tk.Tk):
         self._ios_imgs = {}
         self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True, devices.SE)
         self._ios6_6s_card = self._ios_card(row, "6", "iOS 6.1.4", "Cellular doesn't work.", "ios6_6s.png", True, devices.IPHONE6S)
+        self._ios6_6splus_card = self._ios_card(row, "6", "iOS 6.1.4", "Cellular doesn't work.",
+                                                "ios6_6s.png", True, devices.IPHONE6SPLUS)
         self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.",
                                          "ios7.png", True, devices.SE)
         self._more_lbl = tk.Label(pg, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="w",
@@ -836,8 +838,9 @@ class App(tk.Tk):
             return self.state.get("mode")
         return self._ask(self._activation_dialog, options)
 
-    # Enhancements a phone cannot do without: the 6s's full-screen app fix is itself a tweak.
-    REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Required for Calculator and Notes in both display modes."}}
+    # Enhancements a phone cannot do without: the 6s family's full-screen app fix is itself a tweak.
+    REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Required for Calculator and Notes in both display modes."},
+                             "6splus": {"tweaks": "Required for Calculator and Notes in both display modes."}}
 
     def _enhancements_dialog(self, dev=None):
         dev = dev or devices.current(self.state)
@@ -850,9 +853,9 @@ class App(tk.Tk):
         box = tk.Frame(d.body, bg=CARD)
         box.pack(fill="x", pady=(6, 8))
         options = stages.ENHANCEMENTS
-        if dev.key == "6s":
+        if dev.key in ("6s", "6splus"):
             options = [("fullscreen", "Full-Screen Apps",
-                        "Use the full iPhone 6s display. Turn off for the original iOS 6 layout with black borders."),
+                        f"Use the full {dev.short} display. Turn off for the original iOS 6 layout with black borders."),
                        *options]
         for key, label, desc in options:
             v = tk.BooleanVar(value=True if key in required else bool(saved.get(key, True)))

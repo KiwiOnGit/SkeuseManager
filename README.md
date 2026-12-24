@@ -1,13 +1,14 @@
 # Skeuse Manager
 
-Skeuse Manager sets up and boots **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** on the **iPhone SE (1st generation)** and **iPhone 6s**. It runs on macOS and Linux.
+Skeuse Manager sets up and boots **[Skeuse](https://github.com/KiwiOnGit/Skeuse)** on the **iPhone SE (1st generation)**, **iPhone 6s** and **iPhone 6s Plus**. It runs on macOS and Linux.
 
 | Device | iOS versions |
 |---|---|
 | iPhone SE (1st generation) | 6.1.4 and 7.1.2 |
 | iPhone 6s | 6.1.4 |
+| iPhone 6s Plus | 6.1.4 |
 
-On the iPhone 6s, iOS 6.1.4 has been tested on the Samsung A9 model (`N71AP`). The TSMC model (`N71mAP`) is untested. Cellular doesn't work.
+On the iPhone 6s, iOS 6.1.4 has been tested on the Samsung A9 model (`N71AP`). The TSMC model (`N71mAP`) is untested. Cellular doesn't work. On the iPhone 6s Plus, iOS 6.1.4 has been tested on the Samsung A9 model (`N66AP`). The TSMC model (`N66mAP`) is untested. Cellular doesn't work.
 
 ## What it does
 
@@ -32,7 +33,11 @@ Leave **Full-Screen Apps** on during setup to fill the display, or turn it off f
 
 ### Building for iPhone 6s
 
-Use macOS for the full 6s build. Set `SKEUSE_REPO` to a Skeuse checkout containing `tools/port_rootfs_6s.py`. If the release lacks the 6s kernel patches, set `SKEUSE_6S_DELTAS` to the directory containing `skeuse-kernel-n71.delta` and `skeuse-kernel-n71m.delta`. In-place updates are unavailable on the 6s.
+Use macOS for the full 6s build. The Skeuse release includes `tools/port_rootfs_6s.py` and the 6s kernel patches (`skeuse-kernel-n71.delta` / `skeuse-kernel-n71m.delta`). In-place updates are unavailable on the 6s.
+
+### Building for iPhone 6s Plus
+
+Same as the 6s, with `SKEUSE_DEVICE=6splus`; the release includes `tools/port_rootfs_6splus.py` too. The 6s Plus kernelcaches (`n66` / `n66m`, from `iPhone_5.5_10.2.1_14D27_Restore.ipsw`) are patched by the same `skeuse-kernel-n71.delta` / `skeuse-kernel-n71m.delta` files.
 
 ## What gets downloaded
 
