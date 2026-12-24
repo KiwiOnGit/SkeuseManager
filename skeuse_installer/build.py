@@ -292,12 +292,12 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, 
     ok, why = can_build()
     if not ok:
         raise StepError(why)
-    if dev.hw_step and not own_tree():
-        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
-                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
     os.makedirs(WORK, exist_ok=True)
     step("Download Skeuse")
     files = fetch_release(log, progress, cancel)
+    if dev.hw_step and not os.path.exists(os.path.join(R, "tools", dev.hw_step)):
+        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
+                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
     # other phones: find and verify their kernel deltas now, before the long steps (the SE's come with the release)
     deltas = {} if dev is devices.SE else {b: devices.kernel_delta(dev, b, files) for b in dev.boards}
     step("Unpacking iOS 6.1.4")
