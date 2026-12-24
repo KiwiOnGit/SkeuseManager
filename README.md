@@ -56,5 +56,10 @@ Fetched on first run into `data/`:
 ## Credits
 
 - **[KiwiOnGit](https://github.com/KiwiOnGit)** — Maintainer
-- **[erhoof](https://github.com/erhoof)** — Contributor (Skeuse PRs #3–#6: iOS 6 FSEvents RPC timeout, `launchd` log mask fix, A9 Metal `IOSurface` alignment, and workqueue QoS/overcommit translation)
-- **[TJDownchurch](https://github.com/TJDownchurch)** — Contributor (PR #14: `/bin/launchctl` boot-args gate patch, `sshd` host key generation, and iOS 15 SSH ramdisk `mount_hfs` fix)
+- **[erhoof](https://github.com/erhoof)** — Contributor (Skeuse: cellular support, SMS and mobile data, iOS 6 FSEvents RPC timeout, `launchd` log mask fix, A9 Metal `IOSurface` alignment, workqueue QoS/overcommit translation, rear camera autofocus and stills)
+- **[nickshanks347](https://github.com/nickshanks347)** — Contributor (iPhone 6s support in Skeuse Manager and the Skeuse 6s port: kernel patches, camera, Bluetooth, microphone, full-screen apps)
+- **[TJDownchurch](https://github.com/TJDownchurch)** — Contributor (Skeuse: Touch ID and passcode, touch recovery after wake, 60 fps OpenGL, faster H.264 decoder, AVWriter fix, `/bin/launchctl` boot-args gate patch, `sshd` host key generation, iOS 15 SSH ramdisk `mount_hfs` fix)
+
+Thanks also to everyone who filed issues and sent logs: [AMOGUS01-ux](https://github.com/AMOGUS01-ux), [aqua96](https://github.com/aqua96), [Ayeris23](https://github.com/Ayeris23), [colaclscls](https://github.com/colaclscls), [dfrutos95](https://github.com/dfrutos95), [GeometryMan150](https://github.com/GeometryMan150), [godbot100](https://github.com/godbot100), [grizzogor](https://github.com/grizzogor), [ifrenchphone](https://github.com/ifrenchphone), [ironmjp](https://github.com/ironmjp), [Kanapek8](https://github.com/Kanapek8), [MTVEFN95](https://github.com/MTVEFN95), [ordinatuer-max](https://github.com/ordinatuer-max), [Qrty132](https://github.com/Qrty132), [tolikes](https://github.com/tolikes), [victorlobe](https://github.com/victorlobe), [zwbwhkkpv2-cyber](https://github.com/zwbwhkkpv2-cyber).
+
+Third-party attributions are in [credits.md](https://github.com/KiwiOnGit/Skeuse/blob/main/credits.md) in the Skeuse repository.

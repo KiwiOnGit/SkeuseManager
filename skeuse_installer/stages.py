@@ -148,6 +148,8 @@ def step_prep(c):
         toolchain.install_libs(c.log, c.cancel)
     # Which phone: needs pymobiledevice3 (just installed) for a phone in normal mode; DFU/Recovery works without it.
     c.dev = devices.detect_and_select(c.state, c.log)
+    if ios7 and c.dev is not devices.SE:
+        raise StepError(f"iOS 7.1.2 is only supported on iPhone SE (detected {c.dev.name}).")
     if c.dev.experimental:
         note = EXPERIMENTAL_NOTES.get(c.dev.key, "")
         if not c.ui.confirm(f"Set up {c.dev.name}",
