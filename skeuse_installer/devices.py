@@ -184,6 +184,26 @@ def select(dev, state=None):
     return dev
 
 
+def installed_release(state, dev=None):
+    """The Skeuse release this computer installed on `dev` (kept per phone), or None."""
+    dev = dev or current(state)
+    return (state.get("installed_releases") or {}).get(dev.key) or None
+
+
+def set_installed(state, dev, release):
+    """Record that `release` is now installed on `dev`."""
+    rel = dict(state.get("installed_releases") or {})
+    rel[dev.key] = release
+    state.set("installed_releases", rel)
+
+
+def migrate_installed(state):
+    """Older versions kept one installed release in state["installed_release"], for whichever phone was installed
+    last (the one in state["device"]). Move it to the per-phone map."""
+    if state.get("installed") and not state.get("installed_releases") and state.get("installed_release"):
+        state.set("installed_releases", {state.get("device") or SE.key: state.get("installed_release")})
+
+
 def detect_and_select(state=None, log=None):
     """Use the phone on USB if there is one (and SKEUSE_DEVICE does not say otherwise); else keep current()."""
     forced = by_key(os.environ.get("SKEUSE_DEVICE") or "")

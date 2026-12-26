@@ -107,6 +107,7 @@ class Ssh:
     def __init__(self, password=DEFAULT_SSH_PASSWORD, user="root"):
         self.password, self.user = password, user
         self.c = None
+        self._connect_to = None
 
     def connect(self, cancel, timeout=300, log=None):
         import logging
@@ -115,6 +116,7 @@ class Ssh:
         logging.getLogger("paramiko").setLevel(logging.CRITICAL)
         _legacy_rsa()
         ensure_usbmuxd(log, interactive=True)
+        self._connect_to = (cancel, timeout, log)  # run() uses these to reconnect after the phone drops the session
         t0 = time.time()
         last = None
         last_logged = None
@@ -148,6 +150,22 @@ class Ssh:
         raise StepError(f"Could not reach the phone over SSH ({last}). " + USBMUXD_HINT)
 
     def run(self, cmd, stdin=None, timeout=60, raw=False):
+        try:
+            return self._run(cmd, stdin, timeout, raw)
+        except Exception:
+            # The phone drops an idle SSH session (e.g. while a dialog waits for the user). Reconnect once and
+            # repeat the command; if the session is still up, the command itself failed and the error is real.
+            if self.c is not None and self.c.is_active() or not getattr(self, "_connect_to", None):
+                raise
+            cancel, _, log = self._connect_to
+            if log:
+                log("The SSH connection to the phone was lost; reconnecting...")
+            self.close()
+            self.c = None
+            self.connect(cancel, timeout=120, log=log)
+            return self._run(cmd, stdin, timeout, raw)
+
+    def _run(self, cmd, stdin=None, timeout=60, raw=False):
         ch = self.c.open_session()
         ch.settimeout(timeout)
         ch.exec_command(cmd)
@@ -351,11 +369,44 @@ def fetch_veteris(progress=None, cancel=None):
             for path, h in _latest_veteris_debs()]
 
 
-def install_veteris(ssh, debs, log):
+def _pkg_installed(ssh, pkg):
+    rc, out = ssh.run(f"dpkg -s {pkg} 2>/dev/null | grep -c '^Status: install ok installed'")
+    return rc == 0 and out.strip() == "1"
+
+
+def wait_for_firmware(ssh, log=None, timeout=120, cancel=None):
+    """Cydia's first-start job (com.saurik.Cydia.Startup -> /usr/libexec/cydia/firmware.sh) adds the virtual
+    'firmware' package that Veteris depends on. Right after a fresh install SSH answers before that job has
+    finished (it waits for GraphicsServices), so wait for the package; if the job is not doing it, run Cydia's
+    firmware step ourselves. True when the package is there."""
+    t0 = time.time()
+    ran = False
+    while True:
+        if _pkg_installed(ssh, "firmware"):
+            return True
+        if cancel is not None and cancel.is_set():
+            raise core.Cancelled()
+        if time.time() - t0 >= timeout:
+            return False
+        if not ran and time.time() - t0 >= 40:
+            ran = True
+            if log:
+                log("Cydia has not added the firmware package yet; running its firmware step.")
+            try:
+                ssh.run("/usr/libexec/cydia/firmware.sh >/tmp/cydia-firmware.log 2>&1; echo rc=$?", timeout=120)
+            except Exception as e:
+                if log:
+                    log(f"The firmware step did not finish ({e}).")
+        time.sleep(3)
+
+
+def install_veteris(ssh, debs, log, cancel=None):
     """Helper first (Veteris depends on it), then Veteris; AppSync must be present or installs fail."""
-    rc, out = ssh.run("dpkg -s ai.akemi.appsyncunified 2>/dev/null | grep -c 'install ok installed'")
-    if out.strip() != "1":
+    if not _pkg_installed(ssh, "ai.akemi.appsyncunified"):
         raise StepError("AppSync Unified is missing from the phone, so Veteris cannot install apps.")
+    if not wait_for_firmware(ssh, log, cancel=cancel):
+        raise StepError("Cydia's first-start setup has not finished on the phone yet: the 'firmware' package "
+                        "Veteris depends on is not there. Wait a minute and run the install again from 'Finish up'.")
     remote = []
     for path in debs:
         r = "/var/root/" + os.path.basename(path)

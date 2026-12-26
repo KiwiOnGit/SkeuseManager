@@ -38,7 +38,8 @@ def build_subs(dev):
     hw = f"Adding the {dev.short} hardware files"
     return BUILD_SUBS[:3] + [(hw, f"Add the {dev.short} hardware files")] + BUILD_SUBS[3:]
 SAVE_SUBS = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_copy", "Copy activation files"), ("rd_back", "Restart iOS 15.8.8")]
-FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("restart", "Restart"), ("apps", "Veteris"), ("ssh", "Secure SSH")]
+FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("restart", "Restart"),
+               ("boot", "Start the phone"), ("apps", "Veteris"), ("ssh", "Secure SSH")]
 UPDATE_SUBS = [
     ("prep", "Download Skeuse update"),
     ("rd_dfu", "Enter DFU mode"),
@@ -103,13 +104,15 @@ class Ctx:
         self.ipsw10 = self.ipsw10_overlay = self.ipsw1033 = self.ipsw15 = self.ipsw6 = self.ipsw7 = self.skeuse_ipsw = None
         self.dev = devices.current(state)
         self._subs = []
+        self._sub_items = []
 
     def log(self, s):
         self.ui.log(s)
 
-    def subs(self, items):
+    def subs(self, items, active=None):
         self._subs = [k for k, _ in items]
-        self.ui.set_subs(items, None)
+        self._sub_items = list(items)
+        self.ui.set_subs(items, active)
 
     def sub(self, key):
         self.ui.set_subs(None, key)
@@ -135,6 +138,7 @@ def step_prep(c):
         if not mode:
             raise Cancelled()
     c.state.set("mode", mode)
+    c.state.set("veteris_done", False)  # a fresh install installs Veteris again in the last step
     c.ui.set_skipped(skipped(c.state))
     ios7 = is_ios7(c.state)
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
@@ -413,8 +417,7 @@ def step_finish(c):
                 pass
             ssh.close()
             time.sleep(8)
-            c.ui.say("Restarting Skeuse", "Put the phone in DFU mode again to start it.")
-            restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)
+            restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)  # guides into DFU itself
             ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
             phone.park_commcenter(ssh, c.log)
             if hack:
@@ -426,21 +429,20 @@ def step_finish(c):
             c.sub("apps")
             try:
                 debs = phone.fetch_veteris(_dl_progress(c, "Veteris"), c.cancel)
-                phone.install_veteris(ssh, debs, c.log)
+                phone.install_veteris(ssh, debs, c.log, cancel=c.cancel)
                 c.state.set("veteris_done", True)
             except StepError as e:   # optional: never fail the install over it
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
         if c.state.get("enhancements"):
             phone.apply_enhancements(ssh, c.state.get("enhancements"), c.log)
         _cellular_option(c, ssh)
-        phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log)
+        phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log, dev=c.dev)
         c.sub("ssh")
         _password_dialog(c, ssh)
     finally:
         ssh.close()
     c.ui.set_subs(None, "done")
-    c.state.set("installed_release", build.RELEASE)
-    c.state.set("installed", True)
+    devices.set_installed(c.state, c.dev, build.RELEASE)
 
 
 RUNNERS = {"prep": step_prep, "ios15": step_ios15, "activate": step_activate, "save": step_save,
@@ -512,7 +514,7 @@ class BootOnly(Pipeline):
             c.subs([s for s in RESTORE_SUBS if s[0] in ("boot",)])
             while True:
                 try:
-                    restore.Restorer(c).boot(skeuse=True, reuse_blocks=True)
+                    restore.Restorer(c).boot(skeuse=True, reuse_blocks=True, auto_device=True)
                     break
                 except StepError as e:
                     if str(e) == "USB_PERMISSION":
@@ -709,7 +711,8 @@ class UpdatePhone(Pipeline):
             c = self.ctx
             ver = self.release_info["version"] if self.release_info else "latest"
             self.ui.headline("Updating Skeuse", f"Updating to {ver} without erasing your apps or data.")
-            subs = UPDATE_SUBS if restore.boot_files_ready() else [s for s in UPDATE_SUBS if s[0] != "boot"]
+            dev = devices.current(self.state)
+            subs = UPDATE_SUBS if restore.boot_files_ready(dev) else [s for s in UPDATE_SUBS if s[0] != "boot"]
             c.subs(subs)
             while True:
                 try:
@@ -725,7 +728,7 @@ class UpdatePhone(Pipeline):
                         raise Cancelled()
                     raise
             self.ui.set_subs(None, "done")
-            self.ui.finished_update(installed_ver, booted=restore.boot_files_ready())
+            self.ui.finished_update(installed_ver, booted=restore.boot_files_ready(dev))
         except Cancelled:
             self.ui.stopped()
         except StepError as e:

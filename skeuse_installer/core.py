@@ -247,7 +247,7 @@ def _usbmux_list():
         return []
 
 
-KNOWN_PRODUCT_TYPES = ("iPhone8,4", "iPhone8,1")  # iPhone SE (1st gen), iPhone 6s: see devices.py
+KNOWN_PRODUCT_TYPES = ("iPhone8,4", "iPhone8,1", "iPhone8,2")  # iPhone SE (1st gen), iPhone 6s, iPhone 6s Plus: see devices.py
 
 
 def normal_product_type():
