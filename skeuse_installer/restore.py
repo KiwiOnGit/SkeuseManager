@@ -12,6 +12,9 @@ from . import core, devices
 from .core import Cancelled, Proc, StepError
 
 BOOTARGS_SKEUSE = "debug=0x14e wdt=-1 amfi_get_out_of_my_way=1 cs_enforcement_disable=1"
+# Sub-steps when the one-DFU start did not work: the pteblock path needs the phone in DFU mode for each tool run.
+BOOT_BLOCK_SUBS = [("blk1", "Enter DFU mode (boot key 1)"), ("blk2", "Enter DFU mode (boot key 2)"),
+                   ("boot", "Start the phone")]
 USB_DENIED = re.compile(r"permission denied|LIBUSB_ERROR_ACCESS|Insufficient permissions|not permitted", re.I)
 
 UDEV_RULE = 'SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", MODE="0666", TAG+="uaccess"\n'
@@ -38,8 +41,36 @@ def install_udev_rule():
 BOOT_DIR = os.path.join(core.DATA, "boot")
 
 
-def boot_files_ready():
-    return os.path.exists(os.path.join(BOOT_DIR, "pteblock.bin"))
+def boot_dir(dev=None):
+    """Where one phone's saved boot key blocks live. Each phone has its own ECID and SEP, so the blocks are kept
+    per phone: several Skeuse phones can share one computer."""
+    dev = dev or devices.current()
+    return os.path.join(BOOT_DIR, dev.key)
+
+
+def boot_files_ready(dev=None):
+    """True when the phone can be started from the saved files: a pteblock, or the files for a -T -C start."""
+    d = boot_dir(dev)
+    return os.path.exists(os.path.join(d, "pteblock.bin")) or bool(direct_files(d))
+
+
+def direct_files(d):
+    """The saved files a pteblock-less start (turdusra1n -T -C) needs, or [] if any is missing."""
+    files = [os.path.join(d, n) for n in ("shcblock.bin", "signed-SEP.img4", "SEP.im4p")]
+    return files if all(os.path.exists(p) for p in files) else []
+
+
+def migrate_boot_files(dev=None):
+    """Older versions kept one set of boot blocks in data/boot/ itself. They belong to the phone that was restored
+    last, the one saved in the state; move them under data/boot/<phone>/."""
+    dev = dev or devices.current()
+    if not os.path.exists(os.path.join(BOOT_DIR, "pteblock.bin")) or boot_files_ready(dev):
+        return
+    os.makedirs(boot_dir(dev), exist_ok=True)
+    for name in ("pteblock.bin", "shcblock.bin"):
+        src = os.path.join(BOOT_DIR, name)
+        if os.path.exists(src):
+            shutil.move(src, os.path.join(boot_dir(dev), name))
 
 
 class Restorer:
@@ -79,18 +110,27 @@ class Restorer:
         return max(files, key=os.path.getmtime) if files else None
 
     # -------------------------------------------------------------- DFU
-    def ensure_dfu(self):
+    def ensure_dfu(self, auto_device=False):
         if core.IS_LINUX and not has_udev_rule():
             raise StepError("USB_PERMISSION")
         for _ in range(12):  # the phone drops off USB for a moment between steps; give it time before asking
             if core.device_mode() in ("dfu", "pwned-dfu"):
-                self.check_model()
-                return
+                break
             time.sleep(0.5)
-        self.c.ui.dfu_wizard()  # blocks until the device shows up in DFU or the user cancels
-        if core.device_mode() not in ("dfu", "pwned-dfu"):
-            raise StepError("The phone did not enter DFU mode.")
+        else:
+            self.c.ui.dfu_wizard()  # blocks until the device shows up in DFU or the user cancels
+            if core.device_mode() not in ("dfu", "pwned-dfu"):
+                raise StepError("The phone did not enter DFU mode.")
+        if auto_device:
+            self.use_connected()
         self.check_model()
+
+    def use_connected(self):
+        """Boot my phone: use the phone that is actually in DFU, so two Skeuse phones can share one computer."""
+        got, board, _ = devices.connected()
+        if got is not None and got is not devices.current(self.c.state):
+            self.c.log(f"The phone in DFU mode is the {got.name} ({board}); using its saved boot files.")
+            devices.select(got, self.c.state)
 
     def check_model(self):
         """Refuse to send one phone's firmware to another (an SE and a 6s look alike in DFU)."""
@@ -184,24 +224,103 @@ class Restorer:
         c.progress(100)
 
     # -------------------------------------------------------------- boot blocks + tethered boot
-    def _sep_img4(self):
-        f = self._newest("image4/*signed-SEP.img4")
-        if not f:
+    def _sep_img4(self, required=True):
+        dev = devices.current(self.c.state)
+        f = self._newest("image4/*-" + dev.product_type + "-signed-SEP.img4") or self._newest("image4/*signed-SEP.img4")
+        if not f and required:
             raise StepError("The restore did not leave the SEP file needed to boot. Run the restore again.")
         return f
 
-    def save_boot_files(self):
+    def _sep_im4p(self):
+        """The SEP firmware (im4p) the restore unpacked, for the -T -C boot that needs no pteblock."""
+        dev = devices.current(self.c.state)
+        return (self._newest("image4/*-" + dev.product_type + "-*-SEP.im4p") or self._newest("image4/*-SEP.im4p"))
+
+    def save_direct_files(self, dev, shc, img4, im4p):
+        """Keep the files a pteblock-less start (turdusra1n -T -C) needs, so 'Boot my phone' can use it too."""
+        d = boot_dir(dev)
+        os.makedirs(d, exist_ok=True)
+        for src, name in ((shc, "shcblock.bin"), (img4, "signed-SEP.img4"), (im4p, "SEP.im4p")):
+            shutil.copy2(src, os.path.join(d, name))
+        # Also keep a pteblock from this same phone if there is one, so the -TP fallback works too.
+        key = f"{os.path.basename(shc).split('-')[0]}-{dev.product_type}"
+        ptes = sorted(glob.glob(os.path.join(self.cwd, "block", key + "-*pteblock*")), key=os.path.getmtime)
+        if ptes:
+            shutil.copy2(ptes[-1], os.path.join(d, "pteblock.bin"))
+
+    def _boot_direct(self, skeuse, dev, saved=False):
+        """Try starting straight from the restore's own files, without reading a pteblock (one DFU instead of three):
+        turdusra1n -T -C <shcblock> -i <signed-SEP.img4> -p <SEP.im4p>. The shcblock the restore's 'keys' step saved
+        is the same block 'turdusra1n -g' would read. Returns True if the phone started; False to use -TP instead."""
+        c = self.c
+        if saved:
+            files = direct_files(boot_dir(dev))
+            if not files:
+                return False
+            shc, img4, im4p = files
+        else:
+            shc = self._newest(f"block/*-{dev.product_type}-*restore-shcblock*")
+            img4 = self._sep_img4(required=False)
+            m = re.search(r"-(\d+\.\d+(?:\.\d+)?)-restore-shcblock", os.path.basename(shc or ""))
+            im4p = self._newest(f"image4/*-{dev.product_type}-{m.group(1)}-SEP.im4p") if m else None
+            im4p = im4p or self._sep_im4p()
+            if not (shc and img4 and im4p):
+                c.log("The restore did not leave the files for a pteblock-less start.")
+                return False
+        args = ["-T", "-C", shc, "-i", img4, "-p", im4p]
+        if skeuse:
+            args += ["-K", c.kpf_noop, "-e", BOOTARGS_SKEUSE + " -v"]
+        self.ensure_dfu()
+        try:
+            rc, _ = self._run("turdusra1n", args, timeout=300)
+        except StepError as e:
+            if str(e) == "USB_PERMISSION":
+                raise
+            c.log(f"Starting without a pteblock failed ({e}).")
+            return False
+        if rc == 0:
+            c.log("Started the phone without a pteblock (one DFU).")
+            if not saved:
+                self.save_direct_files(dev, shc, img4, im4p)
+            return True
+        c.log("Starting without a pteblock did not work; reading the boot key blocks instead.")
+        return False
+
+    def save_boot_files(self, dev=None):
         """Keep the boot key blocks for 'Boot my phone'; the phone needs them after every power-off."""
-        os.makedirs(BOOT_DIR, exist_ok=True)
+        dev = dev or devices.current(self.c.state)
+        d = boot_dir(dev)
+        os.makedirs(d, exist_ok=True)
         for pat, name in (("block/*current-pteblock*", "pteblock.bin"), ("block/*current-shcblock*", "shcblock.bin")):
             f = self._newest(pat)
             if f:
-                shutil.copy2(f, os.path.join(BOOT_DIR, name))
+                shutil.copy2(f, os.path.join(d, name))
+        # The restore's SEP files too, so 'Boot my phone' can try the one-DFU start (turdusra1n -T -C) first.
+        img4, im4p = self._sep_img4(required=False), self._sep_im4p()
+        if img4 and im4p:
+            shutil.copy2(img4, os.path.join(d, "signed-SEP.img4"))
+            shutil.copy2(im4p, os.path.join(d, "SEP.im4p"))
 
-    def boot(self, skeuse=False, reuse_blocks=False):
+    def boot(self, skeuse=False, reuse_blocks=False, auto_device=False):
         c = self.c
+        if auto_device:
+            self.ensure_dfu(auto_device=True)  # waits for / guides into DFU, then picks the phone in DFU
+        dev = devices.current(c.state)
+        if reuse_blocks and not boot_files_ready(dev):
+            # No saved boot files for this phone (e.g. a phone installed before they were kept per phone):
+            # read the boot key blocks now and save them, as an install's last step does.
+            c.log(f"No saved boot files for the {dev.name}; reading the boot key blocks from the phone.")
+            reuse_blocks = False
         if not reuse_blocks:
             c.sub("blocks")
+        else:
+            c.sub("boot")
+        if self._boot_direct(skeuse, dev, saved=reuse_blocks):
+            return  # started with a single DFU; nothing else to read
+        if not reuse_blocks:
+            # The pteblock path needs the phone in DFU mode for each tool run: list each one.
+            prefix = [x for x in c._sub_items if x[0] not in ("blocks", "boot")]
+            c.subs(prefix + BOOT_BLOCK_SUBS, "blk1")
 
             def blocks1():
                 self.ensure_dfu()
@@ -213,6 +332,7 @@ class Restorer:
                     raise StepError("Could not read the boot key block (step 1 of 2).")
                 return shc
             shc = self._retry("boot block 1", blocks1)
+            c.sub("blk2")
 
             def blocks2():
                 self.ensure_dfu()
@@ -222,11 +342,10 @@ class Restorer:
                 if not self._newest("block/*current-pteblock*"):
                     raise StepError("Could not read the boot key block (step 2 of 2).")
             self._retry("boot block 2", blocks2)
-        if not reuse_blocks:
-            self.save_boot_files()
-        pte = os.path.join(BOOT_DIR, "pteblock.bin") if reuse_blocks and boot_files_ready() else self._newest("block/*current-pteblock*")
-        if not pte:
-            raise StepError("The saved boot files are missing. Run the install once so they are saved.")
+            self.save_boot_files(dev)
+        pte = os.path.join(boot_dir(dev), "pteblock.bin") if reuse_blocks else self._newest("block/*current-pteblock*")
+        if not pte or not os.path.exists(pte):
+            raise StepError(f"The saved boot files for the {dev.name} are missing. Run the install once so they are saved.")
         c.sub("boot")
 
         def go():

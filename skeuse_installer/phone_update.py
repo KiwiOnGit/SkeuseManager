@@ -175,7 +175,7 @@ def fallback_diff_against_phone(rd, new_man, log):
             how = e.get("how")
             if "dyld_shared_cache" in p:
                 dyld_candidates.append((e, info))
-            elif how in ("whole", "delta"):
+            elif how in ("whole", "delta", "stage"):
                 to_write.append(e)
             else:
                 # copy (stock iOS 10) or same (stock iOS 6): write if missing or wrong size
@@ -270,10 +270,13 @@ def _load_overlay_module():
     return ov
 
 
-def _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov):
-    """Rebuild the raw bytes of a single regular file entry from the overlay + stock roots."""
+def _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov, stage=None):
+    """Rebuild the raw bytes of a single regular file entry from the overlay + stock roots, or from the packaged
+    system tree (how == 'stage', the final manifest of a phone with a hardware step)."""
     how = e["how"]
-    if how == "whole":
+    if how == "stage":
+        data = stage.read(e["p"])
+    elif how == "whole":
         data = blobs[e["blob"]]
     elif how == "same":
         with open(os.path.join(ios6_dir, e["p"]), "rb") as f:
@@ -289,7 +292,8 @@ def _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov):
     return data
 
 
-def build_update_tarball(to_write, dyld_candidates, overlay_tar, ios6_dir, ios10_dir, rd, is_hacktivated, log, cancel):
+def build_update_tarball(to_write, dyld_candidates, overlay_tar, ios6_dir, ios10_dir, rd, is_hacktivated, log, cancel,
+                         stage=None):
     """Build a gzipped tar containing only the changed/added root entries. Returns (tar_gz_path, large_paths, count)."""
     ov = _load_overlay_module()
     needed_blobs = set()
@@ -312,7 +316,7 @@ def build_update_tarball(to_write, dyld_candidates, overlay_tar, ios6_dir, ios10
     for e, phone_info in dyld_candidates:
         if cancel.is_set():
             raise Cancelled()
-        data = _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov)
+        data = _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov, stage)
         if _dyld_cache_matches(rd, e["p"], data, phone_info):
             log(f"Unchanged (skipped): {e['p']}")
         else:
@@ -358,7 +362,7 @@ def build_update_tarball(to_write, dyld_candidates, overlay_tar, ios6_dir, ios10
                 else:
                     data = precomputed.pop(p, None)
                     if data is None:
-                        data = _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov)
+                        data = _materialize_entry(e, blobs, ios6_dir, ios10_dir, ov, stage)
                     # Preserve hacktivation if lockdownd is being updated
                     if p == "usr/libexec/lockdownd" and is_hacktivated:
                         if data[phone.HACT_OFFSET:phone.HACT_OFFSET + 2] == phone.STOCK:
@@ -465,18 +469,29 @@ def _stream_tar_to_mnt1(rd, tar_gz_path, progress=None, cancel=None):
 
 
 # ---------------------------------------------------------------- fresh install stamp
-def stamp_fresh_install(ssh, release_version, log):
-    """Best-effort: record the installed Skeuse version & root manifest after a fresh install."""
+def stamp_fresh_install(ssh, release_version, log, dev=None):
+    """Best-effort: record the installed Skeuse version & root manifest after a fresh install. On a phone with a
+    hardware step (6s family) that is the manifest of the final packaged tree, hardware files included."""
     try:
         meta_path = os.path.join(build.REL_DIR, "release.json")
         overlay_path = os.path.join(build.REL_DIR, "skeuse-overlay.tar")
         if not (os.path.exists(meta_path) and os.path.exists(overlay_path)):
             return
+        dev = dev or devices.current()
         meta = json.load(open(meta_path))
-        with tarfile.open(overlay_path) as t:
-            man = json.load(t.extractfile("manifest.json"))
+        version = release_version or meta.get("version") or build.RELEASE
+        man = build.load_final_manifest(dev, version) if dev.hw_step else None
+        kind = "final"
+        if man is None:
+            kind = "overlay"
+            if dev.hw_step:
+                log("No saved final system manifest; recording the overlay's manifest instead.")
+            with tarfile.open(overlay_path) as t:
+                man = json.load(t.extractfile("manifest.json"))
         stamp = {
-            "version": release_version or meta.get("version") or build.RELEASE,
+            "version": version,
+            "manifest": kind,
+            "device": dev.key,
             "overlay_sha256": meta.get("overlay", {}).get("sha256"),
             "kernel_sha256": meta.get("kernel", {}).get("sha256"),
             "kernel_n69u_sha256": meta.get("kernel_n69u", {}).get("sha256"),
@@ -484,7 +499,7 @@ def stamp_fresh_install(ssh, release_version, log):
         }
         ssh.put("/" + RELEASE_STAMP, json.dumps(stamp, indent=1).encode(), 0o644)
         ssh.put("/" + MANIFEST_STAMP, compact_manifest_bytes(man), 0o644)
-        log(f"Recorded Skeuse {stamp['version']} manifest on phone.")
+        log(f"Recorded Skeuse {stamp['version']} manifest on phone ({kind}).")
     except Exception as e:
         log(f"Note: could not save release manifest on phone ({e}).")
 
@@ -521,7 +536,6 @@ def update_phone(c, release_info=None):
         release_url=target_url,
     )
     meta = json.load(open(os.path.join(build.REL_DIR, "release.json")))
-    new_man, _, _ = load_overlay_manifest(files["overlay"])
 
     # Boot SSH ramdisk and mount /dev/disk0s1s1 read-write (/private/var is never mounted!)
     r = restore.Restorer(c)
@@ -555,9 +569,6 @@ def update_phone(c, release_info=None):
         if not dev:
             dev, board = devices.SE, ("n69uap" if "n69u" in (model_out or "").lower() else "n69ap")
         c.log(f"Detected board: {board}")
-        if dev.experimental:
-            raise StepError(f"Updating Skeuse in place is not supported on the {dev.short} yet "
-                            "(no Skeuse release has its kernel). Install it again instead.")
 
         # Check hacktivation state on /mnt1/usr/libexec/lockdownd
         rc, hact_bytes = rd.run(f"dd if=/mnt1{phone.LOCKDOWND} bs=1 skip={phone.HACT_OFFSET} count=2 2>/dev/null", timeout=20, raw=True)
@@ -575,17 +586,12 @@ def update_phone(c, release_info=None):
                 pass
 
         rc, old_man_gz = rd.run(f"cat /mnt1/{MANIFEST_STAMP} 2>/dev/null", timeout=60, raw=True)
-        dyld_candidates = []
+        old_man = None
         if rc == 0 and old_man_gz:
             try:
                 old_man = json.loads(gzip.decompress(old_man_gz).decode("utf-8"))
-                to_write, to_delete = diff_manifests(old_man, new_man)
-                c.log(f"Manifest diff: {len(to_write)} file(s) to update, {len(to_delete)} to remove.")
             except Exception as e:
                 c.log(f"Could not read saved manifest ({e}); falling back to full scan.")
-                to_write, dyld_candidates, to_delete = fallback_diff_against_phone(rd, new_man, c.log)
-        else:
-            to_write, dyld_candidates, to_delete = fallback_diff_against_phone(rd, new_man, c.log)
 
         # Pull current kernelcache from phone to check if kernel changed & keep its IM4M
         rc, phone_kc_bytes = rd.run(f"cat /mnt1/{KERNEL_PATH} 2>/dev/null", timeout=120, raw=True)
@@ -596,15 +602,6 @@ def update_phone(c, release_info=None):
         # Prepare updated files & kernel on the computer
         c.sub("prepare")
         c.progress(None, "Preparing updated files...")
-        all_candidates = to_write + [d[0] for d in dyld_candidates]
-        need_ios6 = any(
-            e["t"] == "f" and (e.get("how") == "same" or str(e.get("src", "")).startswith("ios6:"))
-            for e in all_candidates
-        )
-        need_ios10_fs = any(
-            e["t"] == "f" and str(e.get("src", "")).startswith("ios10:")
-            for e in all_candidates
-        )
 
         # Always need iOS 10 IPSW for kernel delta check/apply
         ipsw10 = toolchain.ensure_ipsw(
@@ -615,6 +612,52 @@ def update_phone(c, release_info=None):
         os.makedirs(build.WORK, exist_ok=True)
         kc_stock = build._ios10_parts(ipsw10, c.log, dev)
         new_kc_bytes = prepare_kernel_update(phone_kc_bytes, board, files, kc_stock, tmp_work, c.log, c.cancel)
+
+        # The manifest to install. SE: the release overlay's manifest (bytes come from the stock images and the
+        # overlay). 6s family: the packaged system tree, overlay plus the hardware step, which also supplies every
+        # file's bytes. Its packaging needs the SE's 10.2.1 image and the iOS 6.1.4 one.
+        stage = None
+        if dev.hw_step:
+            if not os.path.exists(os.path.join(build.R, "tools", dev.hw_step)):
+                raise StepError(f"The {dev.short} update needs Skeuse tools newer than release {target_ver}.\n"
+                                "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
+            c.progress(None, "Building the updated system tree...")
+            ipsw10_overlay = toolchain.ensure_ipsw(
+                toolchain.fw("overlay10"),
+                lambda d, t, r: c.progress(int(d * 100 / t) if t else None, f"iOS 10.2.1 (iPhone SE)  {d / 1e6:,.0f} / {t / 1e6:,.0f} MB"),
+                c.cancel,
+            )
+            ipsw6 = toolchain.ensure_ipsw(
+                toolchain.IPSW6,
+                lambda d, t, r: c.progress(int(d * 100 / t) if t else None, f"iOS 6.1.4  {d / 1e6:,.0f} / {t / 1e6:,.0f} MB"),
+                c.cancel,
+            )
+            build.stage_tree(files, ipsw6, ipsw10, dev, c.log, c.cancel, ipsw10_overlay=ipsw10_overlay)
+            new_man, index = build.root_tar_manifest(build.ROOT_TAR, c.log)
+            stage = build.RootTar(build.ROOT_TAR, index)
+        else:
+            new_man, _, _ = load_overlay_manifest(files["overlay"])
+
+        dyld_candidates = []
+        if old_man is not None:
+            try:
+                to_write, to_delete = diff_manifests(old_man, new_man)
+                c.log(f"Manifest diff: {len(to_write)} file(s) to update, {len(to_delete)} to remove.")
+            except Exception as e:
+                c.log(f"Could not compare with the saved manifest ({e}); falling back to full scan.")
+                old_man = None
+        if old_man is None:
+            to_write, dyld_candidates, to_delete = fallback_diff_against_phone(rd, new_man, c.log)
+
+        all_candidates = to_write + [d[0] for d in dyld_candidates]
+        need_ios6 = stage is None and any(
+            e["t"] == "f" and (e.get("how") == "same" or str(e.get("src", "")).startswith("ios6:"))
+            for e in all_candidates
+        )
+        need_ios10_fs = stage is None and any(
+            e["t"] == "f" and str(e.get("src", "")).startswith("ios10:")
+            for e in all_candidates
+        )
 
         ipsw6 = None
         if need_ios6:
@@ -646,7 +689,7 @@ def update_phone(c, release_info=None):
             tar_path, large_paths, write_count = build_update_tarball(
                 to_write, dyld_candidates, files["overlay"],
                 build.MNT6 if need_ios6 else "", build.MNT10 if need_ios10_fs else "",
-                rd, is_hacktivated, c.log, c.cancel,
+                rd, is_hacktivated, c.log, c.cancel, stage=stage,
             )
         finally:
             if not build.PURE:
@@ -715,6 +758,11 @@ def update_phone(c, release_info=None):
         _stream_file_to_ramdisk(rd, json.dumps(stamp, indent=1).encode(), "/mnt1/" + RELEASE_STAMP, cancel=c.cancel)
         _stream_file_to_ramdisk(rd, compact_manifest_bytes(new_man), "/mnt1/" + MANIFEST_STAMP, cancel=c.cancel)
         rd.run(f"chmod 644 /mnt1/{RELEASE_STAMP} /mnt1/{MANIFEST_STAMP} && chown 0:0 /mnt1/{RELEASE_STAMP} /mnt1/{MANIFEST_STAMP}", timeout=20)
+        if stage is not None:
+            try:
+                os.remove(build.ROOT_TAR)   # the larger data.tar stays: the install rebuilds /var from it
+            except OSError:
+                pass
 
         rc, out = rd.run("sync; umount /mnt2 2>/dev/null; umount /mnt1 2>&1; echo UMOUNT=$?", timeout=120)
         c.log(out.strip())
@@ -736,14 +784,14 @@ def update_phone(c, release_info=None):
                 pass
         shutil.rmtree(tmp_work, ignore_errors=True)
 
-    c.state.set("installed_release", target_ver)
-    c.state.set("installed", True)
+    dev = devices.current(c.state)
+    devices.set_installed(c.state, dev, target_ver)
 
     # Boot the updated phone back into Skeuse if we have its boot blocks
     time.sleep(5)
-    if restore.boot_files_ready():
+    if restore.boot_files_ready(dev):
         c.sub("boot")
         r.boot(skeuse=True, reuse_blocks=True)
     else:
-        c.log("Boot blocks are not saved on this computer; skipping automatic boot.")
+        c.log(f"The saved boot files for the {dev.name} are not on this computer; skipping automatic boot.")
     return target_ver

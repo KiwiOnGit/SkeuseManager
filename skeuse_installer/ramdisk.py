@@ -23,7 +23,8 @@ WANT = r"-name IC-Info.sisv -o -name 'activation_record*.plist' -o -name 'wildca
 
 def kit_dir():
     for d in (os.path.join(KIT_DIR, x) for x in (os.listdir(KIT_DIR) if os.path.isdir(KIT_DIR) else [])):
-        if os.path.isfile(os.path.join(d, "restore.sh")):
+        # restore.sh needs the resources folder next to it (the kit's own check); without it the kit is incomplete
+        if os.path.isfile(os.path.join(d, "restore.sh")) and os.path.isdir(os.path.join(d, "resources")):
             return d
     return None
 

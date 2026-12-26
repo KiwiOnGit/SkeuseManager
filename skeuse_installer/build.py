@@ -1,6 +1,7 @@
 # Skeuse Manager - builds the Skeuse (iOS 6.1.4 for iPhone SE, experimentally iPhone 6s) IPSW.
 # Everything comes from the Skeuse GitHub release plus the user's own Apple firmware: the release holds the Skeuse tools and an
 # overlay (Skeuse's own files and binary patches against iOS 6.1.4 / 10.2.1).
+import gzip
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 
 from . import core, devices, toolchain
@@ -35,6 +37,9 @@ KERNEL_IM4P_7 = os.path.join(WORK, "kernelcache.skeuse.ios7.n69")
 OUT_IPSW = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS6_14D27.ipsw")
 OUT_IPSW_7 = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS7_14D27.ipsw")
 DATA_TAR_7 = os.path.join(WORK, "ios7_data.tar")
+FLASH_OUT = os.path.join(R, "work", "flash")            # root.tar + data.tar from build_flash_image.py
+ROOT_TAR = os.path.join(FLASH_OUT, "root.tar")
+DATA_TAR = os.path.join(FLASH_OUT, "data.tar")
 BUILD_REV = "4-" + RELEASE
 REV_FILE = OUT_IPSW + ".rev"
 REV_FILE_7 = OUT_IPSW_7 + ".rev"
@@ -286,25 +291,13 @@ def _kernel_im4p(delta, kc_stock, dest, log, cancel):
                 pass
 
 
-def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, dev=None):
-    """ipsw10: the phone's own 10.2.1 IPSW. ipsw10_overlay: the SE's 10.2.1 IPSW (the overlay's base); the same file on an SE."""
-    dev = dev or devices.current()
-    ok, why = can_build()
-    if not ok:
-        raise StepError(why)
-    os.makedirs(WORK, exist_ok=True)
-    step("Download Skeuse")
-    files = fetch_release(log, progress, cancel)
-    if dev.hw_step and not os.path.exists(os.path.join(R, "tools", dev.hw_step)):
-        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
-                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
-    # other phones: find and verify their kernel deltas now, before the long steps (the SE's come with the release)
-    deltas = {} if dev is devices.SE else {b: devices.kernel_delta(dev, b, files) for b in dev.boards}
-    step("Unpacking iOS 6.1.4")
+def stage_tree(files, ipsw6, ipsw10, dev, log, cancel, ipsw10_overlay=None, step=None):
+    """Build the phone's system tree: unpack the stock images, apply the release overlay and the phone's hardware
+    step into STAGE, then package it with build_flash_image.py (root.tar + data.tar in FLASH_OUT)."""
+    step = step or (lambda *_: None)
     if not os.path.exists(STOCK_DMG):
         _extract_stock_rootfs(ipsw6, log)
     _os_dmg_to(ipsw10_overlay or ipsw10, IOS10_DMG, log, "iOS 10.2.1 (iPhone SE)")
-    kc_stock = _stock_kernels(ipsw10, dev, log)
     dev_dmg = None
     if dev.hw_step:
         dev_dmg = _os_dmg_to(ipsw10, os.path.join(WORK, f"ios10_os.{dev.key}.dmg"), log, f"iOS 10.2.1 ({dev.short})")
@@ -349,7 +342,141 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, 
                     os.remove(d + ".done")
                 except OSError:
                     pass
-    shutil.rmtree(STAGE, ignore_errors=True)
+        shutil.rmtree(STAGE, ignore_errors=True)
+    return FLASH_OUT
+
+
+# ---------------------------------------------------------------- final root manifest (hardware step included)
+def root_tar_manifest(root_tar, log=None):
+    """Manifest of a packaged root.tar (the final system tree on the phone): same entry shape as the release
+    overlay's manifest (p, t, u, g, m, mt, h, s, l), plus a reader for the file data: {p: (offset, size)}."""
+    entries, index = [], {}
+    with tarfile.open(root_tar) as t:
+        for m in t:
+            p = m.name
+            while p.startswith("./"):
+                p = p[2:]
+            p = p.lstrip("/")
+            if p in ("", "."):
+                continue  # the root directory itself is never rewritten
+            e = {"p": p, "u": m.uid, "g": m.gid, "m": m.mode, "mt": int(m.mtime)}
+            if m.isdir():
+                e["t"] = "d"
+            elif m.issym():
+                e["t"] = "l"
+                e["l"] = m.linkname
+            elif m.islnk():
+                e["t"] = "h"
+                link = m.linkname
+                while link.startswith("./"):
+                    link = link[2:]
+                e["l"] = link.lstrip("/")
+            elif m.isreg():
+                e["t"] = "f"
+                h = hashlib.sha1()
+                f = t.extractfile(m)
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+                e["h"], e["s"] = h.hexdigest(), m.size
+                e["how"] = "stage"
+                index[p] = (m.offset_data, m.size)
+            else:
+                continue
+            entries.append(e)
+    if log:
+        log(f"Manifest of the packaged system: {len(entries)} entries.")
+    return {"version": 1, "entries": entries, "deletes": []}, index
+
+
+class RootTar:
+    """Reads file contents back out of a packaged root.tar (uncompressed tar)."""
+
+    def __init__(self, path, index):
+        self.path, self.index = path, index
+
+    def read(self, p):
+        off, size = self.index[p]
+        with open(self.path, "rb") as f:
+            f.seek(off)
+            return f.read(size)
+
+
+def final_manifest_paths(dev):
+    base = os.path.join(WORK, f"final_manifest.{dev.key}")
+    return base + ".json.gz", base + ".json"
+
+
+def save_final_manifest(dev, log=None):
+    """Keep the manifest of the final system tree (release overlay + hardware step) from the packaged root.tar, so a
+    fresh install can record exactly what reached the phone."""
+    if not os.path.exists(ROOT_TAR):
+        return None
+    man, _ = root_tar_manifest(ROOT_TAR)
+    meta = {}
+    try:
+        meta = json.load(open(os.path.join(REL_DIR, "release.json")))
+    except (OSError, ValueError):
+        pass
+    gz_path, meta_path = final_manifest_paths(dev)
+    with open(gz_path + ".tmp", "wb") as f:
+        with gzip.GzipFile(fileobj=f, mode="wb", compresslevel=6) as gz:
+            gz.write(json.dumps(man, separators=(",", ":")).encode())
+    os.replace(gz_path + ".tmp", gz_path)
+    with open(meta_path + ".tmp", "w") as f:
+        json.dump({"release": meta.get("version") or RELEASE, "device": dev.key,
+                   "overlay_sha256": meta.get("overlay", {}).get("sha256"),
+                   "tools_sha256": meta.get("tools", {}).get("sha256"),
+                   "tools_digest": tools_digest() if own_tree() else None}, f, indent=1)
+    os.replace(meta_path + ".tmp", meta_path)
+    if log:
+        log(f"Saved the final system manifest for the {dev.short} ({len(man['entries'])} entries).")
+    return gz_path
+
+
+def load_final_manifest(dev, release=None, meta=None):
+    """The final system manifest saved by save_final_manifest for this phone (and release), or None.
+    meta: the release's release.json; when given, a manifest made from another overlay or tools is ignored."""
+    gz_path, meta_path = final_manifest_paths(dev)
+    try:
+        saved = json.load(open(meta_path))
+    except (OSError, ValueError):
+        return None
+    if release and saved.get("release") != release:
+        return None
+    if meta is not None:
+        if (saved.get("overlay_sha256") != meta.get("overlay", {}).get("sha256")
+                or saved.get("tools_sha256") != meta.get("tools", {}).get("sha256")):
+            return None
+    if saved.get("tools_digest") != (tools_digest() if own_tree() else None):
+        return None
+    try:
+        with gzip.open(gz_path, "rb") as f:
+            return json.loads(f.read().decode())
+    except (OSError, ValueError):
+        return None
+
+
+def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, dev=None):
+    """ipsw10: the phone's own 10.2.1 IPSW. ipsw10_overlay: the SE's 10.2.1 IPSW (the overlay's base); the same file on an SE."""
+    dev = dev or devices.current()
+    ok, why = can_build()
+    if not ok:
+        raise StepError(why)
+    os.makedirs(WORK, exist_ok=True)
+    step("Download Skeuse")
+    files = fetch_release(log, progress, cancel)
+    if dev.hw_step and not os.path.exists(os.path.join(R, "tools", dev.hw_step)):
+        raise StepError(f"The {dev.short} build needs Skeuse tools newer than release {RELEASE}.\n"
+                        "Set SKEUSE_REPO to a Skeuse checkout that has tools/" + dev.hw_step + ".")
+    # other phones: find and verify their kernel deltas now, before the long steps (the SE's come with the release)
+    deltas = {} if dev is devices.SE else {b: devices.kernel_delta(dev, b, files) for b in dev.boards}
+    step("Unpacking iOS 6.1.4")
+    if not os.path.exists(STOCK_DMG):
+        _extract_stock_rootfs(ipsw6, log)
+    kc_stock = _stock_kernels(ipsw10, dev, log)
+    stage_tree(files, ipsw6, ipsw10, dev, log, cancel, ipsw10_overlay=ipsw10_overlay, step=step)
+    if dev.hw_step:
+        save_final_manifest(dev, log)
     step("Packaging the kernel (AMFI + camera + sign-in fix)")
     out = out_ipsw(dev)
     if dev is devices.SE:   # the arguments every Skeuse release's build_skeuse_ipsw.py takes

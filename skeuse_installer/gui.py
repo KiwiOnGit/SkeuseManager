@@ -175,6 +175,8 @@ class App(tk.Tk):
     def __init__(self, state):
         super().__init__()
         self.state = state
+        devices.migrate_installed(state)  # state files from before per-phone install records
+        restore.migrate_boot_files(devices.current(state))  # boot blocks from before per-phone folders
         self.title(APP_NAME)
         self.geometry("1000x780")
         self.minsize(900, 700)
@@ -203,7 +205,8 @@ class App(tk.Tk):
         self._hide_main()
         self.bind("<Escape>", lambda e: self._close_settings() if self.settings.winfo_ismapped() else None)
         self.after(1500, self._auto_update)
-        if os.environ.get("SKEUSE_AUTOSTART") and self.state.get("installed") is None:
+        if (os.environ.get("SKEUSE_AUTOSTART") and not devices.installed_release(self.state)
+                and not restore.boot_files_ready(devices.current(self.state))):
             self._choose_ios("6")
             self.after(800, self._start)
 
@@ -409,15 +412,11 @@ class App(tk.Tk):
             if not d.show():
                 return
             self._mode_picked = False
-        elif not (self.state.get("installed") or restore.boot_files_ready()):
+        elif not (devices.installed_release(self.state, dev) or restore.boot_files_ready(dev)):
             mode = self._activation_dialog(stages.ACTIVATION_INFO)
             if not mode:
                 return
-            enh = self._enhancements_dialog(dev)
-            if enh is None:
-                return
             self.state.set("mode", mode)
-            self.state.set("enhancements", enh)
             self._mode_picked = True
         else:
             self._mode_picked = False
@@ -426,7 +425,7 @@ class App(tk.Tk):
         prev = self.state.get("ios")
         self.state.set("ios", ver)
         if (prev and prev != ver) or (prev_dev and prev_dev != dev.key):   # another phone needs its own IPSW: start over
-            for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
+            for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done"):
                 self.state.set(k, 0 if k == "step" else False)
             self._welcome()
         elif shown_dev is not dev:
@@ -490,7 +489,7 @@ class App(tk.Tk):
             return v
 
         u = section("Updates")
-        inst_rel = self.state.get("installed_release")
+        inst_rel = devices.installed_release(self.state)
         rel_txt = f"Skeuse Manager {updater.VERSION}" + (f"  ·  Phone: Skeuse {inst_rel}" if inst_rel else "")
         self.ver_lbl = tk.Label(u, text=rel_txt, font=_font(12), bg=CARD, fg=MUTED, anchor="w")
         self.ver_lbl.pack(fill="x")
@@ -553,7 +552,7 @@ class App(tk.Tk):
 
         def work():
             info = updater.check()
-            sk_info = updater.check_skeuse(self.state.get("installed_release"))
+            sk_info = updater.check_skeuse(devices.installed_release(self.state))
             if sk_info:
                 self._post(self._skeuse_update_found, sk_info)
             if info:
@@ -567,7 +566,7 @@ class App(tk.Tk):
 
         def work():
             info = updater.check()
-            sk_info = updater.check_skeuse(self.state.get("installed_release"))
+            sk_info = updater.check_skeuse(devices.installed_release(self.state))
             self._post(self._skeuse_update_found, sk_info)
             self._post(self._update_found, info, True)
         threading.Thread(target=work, daemon=True).start()
@@ -626,9 +625,11 @@ class App(tk.Tk):
                 w.destroy()
                 setattr(self, nm, None)
         resume = int(self.state.get("step", 0) or 0)
-        self.title_lbl.config(text=f"Put iOS 6 on your {devices.current(self.state).short}")
+        dev = devices.current(self.state)
+        installed = bool(devices.installed_release(self.state, dev) or restore.boot_files_ready(dev))
+        self.title_lbl.config(text=f"Put iOS 6 on your {dev.short}")
         self.sub_lbl.config(text="Before you start:\n"
-                                 f"•  Have your {devices.current(self.state).name} and a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode).\n"
+                                 f"•  Have your {dev.name} and a USB-A to Lightning cable (USB-C to Lightning cables don't work in DFU mode).\n"
                                  "•  Free about 15 GB on this computer and stay online.\n"
                                  "•  Everything on the phone is erased. Back it up first.\n"
                                  "•  Have an Apple ID ready: you sign in to iCloud on the phone for iMessage and FaceTime.\n"
@@ -644,7 +645,7 @@ class App(tk.Tk):
         if getattr(self, "chk_veteris", None):
             self.chk_veteris.destroy()
             self.chk_veteris = None
-        if not self.state.get("installed"):
+        if not installed:
             self.veteris_var = tk.BooleanVar(value=bool(self.state.get("veteris", True)))
             self.state.set("veteris", self.veteris_var.get())
             self.chk_veteris = tk.Checkbutton(self.action.master, text="Also install Veteris (App Store workaround)", variable=self.veteris_var, bg=BG, fg=INK,
@@ -653,7 +654,7 @@ class App(tk.Tk):
             self.chk_veteris.pack(fill="x", padx=36, pady=(10, 0), before=self.action)
         self.btn_main.pack(side="left")
         upd_label = f"Update Skeuse ({self.skeuse_update_info['version']})" if self.skeuse_update_info else "Update Skeuse"
-        if self.state.get("installed") or restore.boot_files_ready():
+        if installed:
             self.bootbox = tk.Frame(self.action.master, bg=CARD, padx=20, pady=14, highlightbackground=LINE, highlightthickness=1)
             self.bootbox.pack(fill="x", padx=36, pady=(18, 0))
             tk.Label(self.bootbox, text="Already running Skeuse", font=_font(14, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
@@ -681,7 +682,7 @@ class App(tk.Tk):
     def _start_over(self):
         if not self._dialog("Start over", "Begin again from the first step?", [("Cancel", False, False), ("Start over", True, True)]):
             return
-        for k in ("step", "rd_done", "ios6_restored", "var_fixed"):
+        for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done"):
             self.state.set(k, 0 if k == "step" else False)
         self.start_at = 0
         self.btn_main.config(text="Start")
@@ -835,8 +836,17 @@ class App(tk.Tk):
     def pick_activation(self, options):
         if self._mode_picked and self.state.get("mode"):
             self._mode_picked = False
-            return self.state.get("mode")
-        return self._ask(self._activation_dialog, options)
+            mode = self.state.get("mode")
+        else:
+            mode = self._ask(self._activation_dialog, options)
+            if not mode:
+                return None
+        # Enhancements are only applied by an install, so ask for them at Start, not when a card is selected.
+        enh = self._ask(self._enhancements_dialog)
+        if enh is None:
+            return None
+        self.state.set("enhancements", enh)
+        return mode
 
     # Enhancements a phone cannot do without: the 6s family's full-screen app fix is itself a tweak.
     REQUIRED_ENHANCEMENTS = {"6s": {"tweaks": "Required for Calculator and Notes in both display modes."},
@@ -923,7 +933,11 @@ class App(tk.Tk):
                 l = tk.Label(self.subs_frame, text="", font=_font(13), bg=CARD, anchor="w")
                 l.pack(fill="x", pady=2)
                 self.sub_labels[k] = (l, name)
-        if active is None and items is not None:
+        if active is None:
+            active = "__none__"
+        elif active != "done" and active not in self.sub_items:
+            if items is None:
+                return  # a stage switched to a sub-step this list doesn't show: leave the checklist as it is
             active = "__none__"
         for idx, k in enumerate(self.sub_items):
             lbl, name = self.sub_labels[k]
