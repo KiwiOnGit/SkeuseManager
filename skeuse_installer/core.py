@@ -267,6 +267,15 @@ def normal_ios_version(product_type=None):
 
 
 # ---------------------------------------------------------------- processes
+BAR_LINE = re.compile(r"^(.*?)\s*\[[=> #.-]*\]\s*(\d{1,3}(?:\.\d+)?)\s*%$")
+
+
+def bar_line(s):
+    """(label, percent) if a tool's line is a redraw of its progress bar ("Uploading [===   ]  6.1%"), else None."""
+    m = BAR_LINE.match(s)
+    return (m.group(1), float(m.group(2))) if m else None
+
+
 class Proc:
     """Run a command on a pty so tools print live (they buffer on plain pipes). Cancellable."""
 

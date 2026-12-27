@@ -160,8 +160,9 @@ def _key(fd):
     return {b"\n": "enter", b"\r": "enter", b" ": "space", b"k": "up", b"j": "down", b"\033": "q"}.get(b, b.decode("latin1"))
 
 
-def _interactive(render, handle):
+def _interactive(render, handle, watch=None, clean=()):
     """Redraw a small block in place until handle(key) returns something other than None."""
+    import select
     import termios
     import tty
     fd = sys.stdin.fileno()
@@ -179,18 +180,26 @@ def _interactive(render, handle):
                     sys.stdout.write(f"{label}{GREY}{note[:max(0, w - visible)]}{RESET}\n")
                 sys.stdout.flush()
                 n = len(rows)
+                while watch and not select.select([fd], [], [], 1)[0]:
+                    if watch():
+                        sys.stdout.write(f"\033[{n}A\r\033[J")
+                        return "watch"
                 r = handle(_key(fd))
                 if r is not None:
                     sys.stdout.write(f"\033[{n}A\r\033[J")
                     return r
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            if clean:   # keys pressed while the menu was waiting for the phone: drop them
+                import termios as _t
+                _t.tcflush(fd, _t.TCIFLUSH)
             sys.stdout.write("\033[?25h")
             sys.stdout.flush()
 
 
-def choose(items):
-    """items: (label, note). Returns the index, or None for q. Arrows or a number."""
+def choose(items, watch=None):
+    """items: (label, note). Returns the index, or None for q. Arrows or a number.
+    Returns "watch" if watch() turns true while the menu is waiting."""
     if not TTY:
         for i, (label, note) in enumerate(items, 1):
             say(f"  {i}  {label}  {note}")
@@ -220,7 +229,9 @@ def choose(items):
         elif k.isdigit() and 0 < int(k) <= len(items):
             return int(k) - 1
 
-    r = _interactive(render, handle)
+    r = _interactive(render, handle, watch, clean=("flush",) if watch else ())
+    if r == "watch":
+        return r
     if r < 0:
         return None
     ok(items[r][0])
@@ -284,6 +295,30 @@ def _in_dfu():
     return core.device_mode() in ("dfu", "pwned-dfu")
 
 
+def enter_or_dfu(prompt, cancel):
+    """Wait for Enter, but stop waiting as soon as the phone shows up in DFU mode (True then)."""
+    if not TTY:
+        ask(prompt)
+        return _in_dfu()
+    import select
+    import termios
+    with _Prompt():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        sys.stdout.write(f"  {YELLOW}?{RESET} {prompt}")
+        sys.stdout.flush()
+        while True:
+            if select.select([sys.stdin], [], [], 1)[0]:
+                if not sys.stdin.readline():
+                    raise EOFError
+                return False
+            if cancel.is_set():
+                raise core.Cancelled()
+            if _in_dfu():
+                termios.tcflush(sys.stdin, termios.TCIFLUSH)
+                say()
+                return True
+
+
 def dfu_guide(cancel):
     dev = devices.current()
     pb = dev.power_button
@@ -299,7 +334,9 @@ def dfu_guide(cancel):
     while True:
         for i, (secs, what, _) in enumerate(phases, 1):
             say(f"    {i}. {what} ({secs} s)")
-        ask("Press Enter when your fingers are ready ")
+        if enter_or_dfu("Press Enter for a countdown, or enter DFU on your own and this carries on ", cancel):
+            ok("DFU mode")
+            return
         n = 0
         for i, (secs, what, hold) in enumerate(phases):
             if not TTY:
@@ -316,7 +353,7 @@ def dfu_guide(cancel):
                     for j, (_, w, _h) in enumerate(phases):
                         text[1 + j] = (f"{GREEN}✓ {GREY}{w}" if j < i else f"{YELLOW}{BOLD}❯ {w}" if j == i
                                        else f"  {GREY}{w}") + RESET
-                    text[5] = f"{BOLD}{left:2d}{RESET} seconds"
+                    text[5] = f"{BOLD}{left:2d}{RESET} second" + ("s" if left != 1 else "")
                     sys.stdout.write((f"\033[{n}A" if n else "") + "\r\033[J" + "".join(a + "  " + t + "\n" for a, t in zip(art, text)))
                     sys.stdout.flush()
                     n = len(art)
@@ -331,7 +368,11 @@ def dfu_guide(cancel):
             time.sleep(1)
         warn("The phone did not enter DFU mode. This is common on the first try.")
         paragraph(f"An Apple logo means {pb} was held too long; 'Connect to iTunes' means it went into Recovery instead.")
-        if choose([("Try again", ""), ("Cancel", "")]) != 0:
+        pick = choose([("Try again", ""), ("Cancel", "")], watch=_in_dfu)
+        if pick == "watch":
+            ok("DFU mode")
+            return
+        if pick != 0:
             raise core.Cancelled()
 
 
@@ -345,6 +386,7 @@ class Terminal:
         self.subs = []
         self.active = None
         self.failed = False
+        self.bar_label = ""
 
     def begin_run(self, kind):
         if self.logf:
@@ -362,6 +404,16 @@ class Terminal:
 
     def log(self, s):
         self.flog(s)
+        bar = core.bar_line(str(s))
+        if bar:   # redraw one bar in place; only the finished one stays in the scrollback
+            label, pct = bar
+            if pct < 100:
+                self.bar_label = label
+                out.set_status(pct, label)
+                return
+            self.bar_label = ""
+            out.clear_status()
+            s = f"{label} 100%"
         for ln in str(s).splitlines() or [""]:
             say(f"  {TRACK}│{RESET} {GREY}{ln}{RESET}")
 
@@ -398,7 +450,7 @@ class Terminal:
             say(f"  {BLUE}●{RESET} {BOLD}{dict(self.subs)[active]}{RESET}  {GREY}{keys.index(active) + 1}/{len(keys)}{RESET}")
 
     def set_progress(self, pct, text):
-        out.set_status(pct, text or "")
+        out.set_status(pct, text or ("" if pct is None else self.bar_label))
 
     def say(self, title, text):
         self.flog(f"[dialog] {title}: {text}")

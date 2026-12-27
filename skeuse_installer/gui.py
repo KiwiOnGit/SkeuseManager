@@ -86,13 +86,24 @@ class DfuWizard(Dialog):
                   "    (USB-C to Lightning cables don't work in DFU mode. Use a USB-A cable or a USB-A port adapter.)\n"
                   "2. Turn the phone completely off.\n"
                   f"3. Find the {pb} button (power) and the round HOME button.\n\n"
-                  "Press Start, then follow the countdown.")
+                  "Press Start for a countdown, or enter DFU on your own: this window closes as soon as the phone is seen.")
         self.cv = tk.Canvas(self.body, width=180, height=180, bg=CARD, highlightthickness=0)
         self.num = self.phase = self.hint = None
         self.btns = None
         self._buttons_start()
         self.running = False
         self.alive = True
+        self.after(1000, self._watch)
+
+    def _watch(self):
+        """While no countdown is running, carry on by ourselves once the phone is in DFU."""
+        if not self.winfo_exists() or self.running or not self.alive:
+            return
+        if core.device_mode() in ("dfu", "pwned-dfu"):
+            self.alive = False
+            self.done("ok")
+            return
+        self.after(1000, self._watch)
 
     def _buttons_start(self):
         row = tk.Frame(self.body, bg=CARD)
@@ -164,6 +175,8 @@ class DfuWizard(Dialog):
             self.after(1000, lambda: self._check(n + 1))
         else:
             self.alive = False
+            self.running = False
+            self.after(1000, self._watch)
             for w in self.body.winfo_children()[1:]:
                 w.destroy()
             tk.Label(self.body, text="The phone did not enter DFU mode. This is common on the first try: if you see the Apple logo, "
@@ -196,6 +209,7 @@ class App(tk.Tk):
         self.q = queue.Queue()
         self.pipe = None
         self.logf = None
+        self._bar_last = False
         self.begin_run("app")
         self._style()
         self._build()
@@ -838,6 +852,10 @@ class App(tk.Tk):
 
     def _log(self, s):
         self.details.config(state="normal")
+        bar = bool(core.bar_line(s))
+        if bar and self._bar_last:   # a tool redrawing its progress bar: replace the line instead of adding one
+            self.details.delete("end-2l", "end-1l")
+        self._bar_last = bar
         self.details.insert("end", s + "\n")
         self.details.see("end")
         self.details.config(state="disabled")
