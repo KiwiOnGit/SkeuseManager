@@ -61,14 +61,14 @@ def install_libs(log, cancel):
     newpip = os.path.join(core.DATA, "newpip")
     env = dict(os.environ, PYTHONPATH=newpip)
     base = [py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
-    core.Proc(base + ["--upgrade", "--target", newpip, "pip"], on_line=lambda s: None, cancel=cancel).wait(timeout=300)
+    core.Proc(base + ["--upgrade", "--target", newpip, "pip"], on_line=log, cancel=cancel).wait(timeout=300)
     if not os.path.isdir(os.path.join(newpip, "pip")):
         env = None
     for pkg in PIP_PACKAGES:
         log(f"Installing helper library: {pkg}")
         for extra in (["--only-binary=:all:"], []):
             p = core.Proc(base + ["--upgrade", "--target", core.PYLIB] + extra + [pkg], env=env,
-                          on_line=lambda s: None, cancel=cancel)
+                          on_line=log, cancel=cancel)
             rc = p.wait(timeout=900)
             if rc == 0:
                 break

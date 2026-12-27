@@ -5,7 +5,9 @@ PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Library/Framework
 HERE=$(pwd)
 say() { echo "$1"; [ "$(uname -s)" = Darwin ] && osascript -e "display notification \"$1\" with title \"Skeuse Manager\"" >/dev/null 2>&1; true; }
 die() { echo "$1"; [ "$(uname -s)" = Darwin ] && osascript -e "display alert \"Skeuse Manager\" message \"$1\"" >/dev/null 2>&1; exit 1; }
-ok() { "$1" -c 'import sys,tkinter,ensurepip; sys.exit(not (3,9)<=sys.version_info[:2]<=(3,13) or tkinter.TkVersion<8.6)' 2>/dev/null; }
+NEED='import sys,tkinter,ensurepip; sys.exit(not (3,9)<=sys.version_info[:2]<=(3,13) or tkinter.TkVersion<8.6)'
+[ "$1" = cli ] && NEED='import sys,ensurepip; sys.exit(not (3,9)<=sys.version_info[:2]<=(3,13))'  # the terminal needs no Tk
+ok() { "$1" -c "$NEED" 2>/dev/null; }
 PY=
 if [ -z "$SKEUSE_PRIVATE_PYTHON" ]; then
   for c in python3.12 python3.13 python3.11 python3.10 python3.9 python3; do
@@ -20,7 +22,7 @@ if [ -z "$PY" ]; then
       Linux-x86_64) T=x86_64-unknown-linux-gnu;; Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-gnu;;
       *) die "Unsupported system: $(uname -sm)";;
     esac
-    say "Downloading Python (one time, about 30 MB). The window opens when it finishes."
+    say "Downloading Python (one time, about 30 MB). Skeuse Manager starts when it finishes."
     rm -rf "$HERE/data/python"; mkdir -p "$HERE/data/python.part" || exit 1
     URL=$(curl -fsSL https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest |
           grep -o '"browser_download_url": *"[^"]*cpython-3\.12\.[0-9]*%2B[0-9]*-'"$T"'-install_only\.tar\.gz"' | head -1 | sed 's/.*"\(http[^"]*\)"/\1/')

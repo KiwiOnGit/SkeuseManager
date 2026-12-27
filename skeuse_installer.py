@@ -10,6 +10,9 @@ def main():
     if "--build-only" in sys.argv:  # headless: download everything and build the IPSW, no phone needed
         from skeuse_installer import headless
         return headless.build_only()
+    if sys.argv[1:2] == ["cli"]:  # the terminal front end: ./skeuse
+        from skeuse_installer import cli
+        return cli.main(sys.argv[2:])
     try:
         import tkinter  # noqa: F401
     except ImportError:
@@ -19,4 +22,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

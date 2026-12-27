@@ -25,6 +25,8 @@ On the iPhone 6s, iOS 6.1.4 has been tested on the Samsung A9 model (`N71AP`). T
 
 It uses your system Python if it has Tk; otherwise it fetches a private one. You need one of the phones listed above, a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
 
+Prefer a terminal? `./skeuse` opens a menu with the same steps and shows what each tool prints as it runs. `./skeuse --help` lists the commands (`boot`, `update`, `install`, `check`, `report`, `doctor`). It needs no Tk. The experimental iOS 7 install is only in the window.
+
 ![Settings](docs/settings.png)
 
 ### iPhone 6s display

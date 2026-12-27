@@ -220,7 +220,7 @@ def _extract_im4p_and_im4m(kc_bytes, work_dir, log, cancel):
     im4p_path = os.path.join(work_dir, "phone_kc.im4p")
     im4m_path = os.path.join(work_dir, "phone_kc.im4m")
     p = Proc([sys.executable, "-m", "pyimg4", "img4", "extract", "-i", kc_path, "-p", im4p_path, "-m", im4m_path],
-             env=build.env(), on_line=lambda s: None, cancel=cancel)
+             env=build.env(), on_line=log, cancel=cancel)
     if p.wait(timeout=120) == 0 and os.path.exists(im4p_path) and os.path.exists(im4m_path):
         return open(im4p_path, "rb").read(), open(im4m_path, "rb").read()
     # Maybe it was stored as a bare IM4P
