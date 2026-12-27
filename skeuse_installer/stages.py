@@ -4,7 +4,7 @@ import threading
 import traceback
 import time
 
-from . import build, core, devices, phone, phone_update, ramdisk, restore, toolchain
+from . import build, core, devices, phone, phone_update, ramdisk, restore, screen, toolchain
 from .core import Cancelled, StepError
 
 STEPS = [
@@ -208,7 +208,11 @@ def _ensure_tools(c):
 def _restore_and_boot(c, ipsw, skeuse):
     r = restore.Restorer(c)
     c.subs(RESTORE_SUBS)
-    r.restore(ipsw, "", final=skeuse)
+    if skeuse:
+        with screen.restore_image(c, ipsw) as image:
+            r.restore(image, "", final=True)
+    else:
+        r.restore(ipsw, "", final=False)
     r.boot(skeuse=skeuse)
     c.ui.set_subs(None, "done")
 
@@ -310,7 +314,8 @@ def step_ios1033(c):
         c.ipsw1033 = toolchain.ensure_ipsw(toolchain.fw("1033", c.dev), _dl_progress(c, "iOS 10.3.3"), c.cancel)
     subs = [x for x in RESTORE_SUBS if x[0] not in ("blocks", "boot")]
     c.subs(subs)
-    restore.Restorer(c).restore(c.ipsw1033, "")
+    with screen.restore_image(c, c.ipsw1033) as image:
+        restore.Restorer(c).restore(image, "")
     c.ui.set_subs(None, "done")
 
 
@@ -331,16 +336,22 @@ def step_ios6(c):
     var = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_var", "Prepare the data volume")]
     c.subs(base + var + tail)
     if not c.state.get("ios6_restored"):
-        r.restore(c.skeuse_ipsw, "", final=True)
+        with screen.restore_image(c, c.skeuse_ipsw) as image:
+            r.restore(image, "", final=True)
         c.state.set("ios6_restored", True)
     if not c.state.get("var_fixed"):
         rd = ramdisk.Ramdisk(c)
         rd.boot(r)
         rd.connect()
+        rd.screen = screen.Screen(c.log)
+        rd.screen.start(rd)
         rd.recreate_var(data_tar)
         if not ios7:
+            rd.screen.show(100, "fix")
             rd.fix_ios6_system()
+        rd.screen.show(100, "restart")
         rd.reboot()  # clean reboot: a hard reset loses the ramdisk's writes
+        rd.screen.stop()
         c.state.set("var_fixed", True)
         time.sleep(5)
     r.boot(skeuse=True)

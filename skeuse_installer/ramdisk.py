@@ -130,6 +130,7 @@ class Ramdisk:
         self.c = ctx
         self.proc = None
         self.ssh = None
+        self.screen = None   # screen.Screen during an install: progress is drawn on the phone too
 
     def boot(self, restorer):
         """Pwned DFU -> SSH ramdisk running; returns when root@127.0.0.1:6414 answers."""
@@ -337,6 +338,8 @@ class Ramdisk:
                 raise core.Cancelled()
             ch.sendall(raw[i:i + (1 << 16)])
             c.progress(int(i * 100 / len(raw)), "Writing the data volume...")
+            if self.screen:
+                self.screen.show(int(i * 100 / len(raw)), "data")
         ch.shutdown_write()
         out = b""
         while True:
