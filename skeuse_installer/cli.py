@@ -471,8 +471,6 @@ class Terminal:
             name = stages.STEPS[self.overall.step][1]
             if name.lower() not in text.lower():
                 text = f"{name} · {text}"
-        if text:
-            text = f"Overall · {text}"   # the bottom bar is the whole install, not just the tool above it
         if pct is None:
             out.set_status(None, text)
         else:
