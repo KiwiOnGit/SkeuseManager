@@ -57,8 +57,12 @@ class Dialog(tk.Toplevel):
 
     def show(self):
         self.update_idletasks()
-        x = self.app.winfo_rootx() + (self.app.winfo_width() - self.winfo_reqwidth()) // 2
-        y = self.app.winfo_rooty() + max(40, (self.app.winfo_height() - self.winfo_reqheight()) // 3)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        rw, rh = self.winfo_reqwidth(), self.winfo_reqheight()
+        x = self.app.winfo_rootx() + (self.app.winfo_width() - rw) // 2
+        y = self.app.winfo_rooty() + max(40, (self.app.winfo_height() - rh) // 3)
+        x = max(12, min(x, max(12, sw - rw - 12)))
+        y = max(28, min(y, max(28, sh - rh - 48)))
         self.geometry(f"+{x}+{y}")
         self.wait_visibility()
         self.grab_set()
@@ -178,8 +182,10 @@ class App(tk.Tk):
         devices.migrate_installed(state)  # state files from before per-phone install records
         restore.migrate_boot_files(devices.current(state))  # boot blocks from before per-phone folders
         self.title(APP_NAME)
-        self.geometry("1000x780")
-        self.minsize(900, 700)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(1000, max(780, sw - 60)), min(780, max(600, sh - 80))
+        self.geometry(f"{w}x{h}")
+        self.minsize(min(860, w), min(620, h))
         self.configure(bg=BG)
         try:
             self._icon = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", "icon.png"))
@@ -339,24 +345,32 @@ class App(tk.Tk):
         self._refresh_picker()
 
     def _refresh_picker(self):
-        self._ios7_card.pack_forget()
+        cards = [self._ios6_card, self._ios6_6s_card, self._ios6_6splus_card]
         if self.state.get("beta_images", False):
-            self._ios7_card.pack(side="left", anchor="n", padx=(0, 20))
-        # One card per phone and version: keep the window wide enough to show every card.
+            cards.append(self._ios7_card)
+        for c in (self._ios6_card, self._ios6_6s_card, self._ios6_6splus_card, self._ios7_card):
+            c.grid_forget()
+        cols = 2
+        for i, c in enumerate(cards):
+            r, col = divmod(i, cols)
+            c.grid(row=r, column=col, sticky="nsew", padx=(0, 16 if col < cols - 1 else 0), pady=(0, 16))
+        for col in range(cols):
+            self._picker_row.grid_columnconfigure(col, weight=1, uniform="cards")
         self._picker_row.update_idletasks()
-        self.minsize(max(900, self._picker_row.winfo_reqwidth() + 80), 700)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        req_w = min(self._picker_row.winfo_reqwidth() + 80, max(780, sw - 60))
+        self.minsize(min(max(860, req_w), max(780, sw - 60)), min(620, max(540, sh - 80)))
 
     def _ios_card(self, row, ver, title, blurb, img, enabled, dev):
-        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=26, pady=22, cursor="hand2" if enabled else "")
-        card.pack(side="left", anchor="n", padx=(0, 20))
+        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=18, cursor="hand2" if enabled else "")
         try:
             im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", img))
-            self._ios_imgs[(ver, dev.key)] = im.zoom(2).subsample(3)
+            self._ios_imgs[(ver, dev.key)] = im.zoom(1).subsample(2)
             tk.Label(card, image=self._ios_imgs[(ver, dev.key)], bg=CARD).pack(side="left")
         except tk.TclError:
             pass
         txt = tk.Frame(card, bg=CARD)
-        txt.pack(side="left", padx=(26, 10), anchor="n", pady=(40, 0))
+        txt.pack(side="left", padx=(20, 8), anchor="n", pady=(16, 0), fill="x", expand=True)
         tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
         tk.Label(txt, text=dev.name, font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
         tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
@@ -860,8 +874,16 @@ class App(tk.Tk):
                "You can toggle any of these later on the phone in Settings → Skeuse.")
         saved = self.state.get("enhancements") or {}
         vars_map = {}
-        box = tk.Frame(d.body, bg=CARD)
-        box.pack(fill="x", pady=(6, 8))
+        # Scrollable container so the Back/Continue buttons stay visible on smaller laptop displays (e.g. 1280x800).
+        wrap = tk.Frame(d.body, bg=CARD)
+        wrap.pack(fill="both", expand=True, pady=(6, 8))
+        cv = tk.Canvas(wrap, bg=CARD, highlightthickness=0, bd=0, width=520)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
+        box = tk.Frame(cv, bg=CARD)
+        box.bind("<Configure>", lambda _e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=box, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
         options = stages.ENHANCEMENTS
         if dev.key in ("6s", "6splus"):
             options = [("fullscreen", "Full-Screen Apps",
@@ -878,7 +900,20 @@ class App(tk.Tk):
             if key in required:
                 desc = f"{desc}. {required[key]}"
             tk.Label(row, text="    " + desc, font=_font(10), bg=CARD, fg=MUTED,
-                     anchor="w", justify="left", wraplength=500).pack(anchor="w")
+                     anchor="w", justify="left", wraplength=480).pack(anchor="w")
+        box.update_idletasks()
+        max_h = max(200, self.winfo_screenheight() - 320)
+        req_h = box.winfo_reqheight()
+        cv.configure(height=min(req_h, max_h))
+        if req_h > max_h:
+            sb.pack(side="right", fill="y")
+            def _wheel(e):
+                delta = -1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else 1
+                cv.yview_scroll(delta, "units")
+            cv.bind_all("<MouseWheel>", _wheel)
+            cv.bind_all("<Button-4>", _wheel)
+            cv.bind_all("<Button-5>", _wheel)
+            d.bind("<Destroy>", lambda _e: (cv.unbind_all("<MouseWheel>"), cv.unbind_all("<Button-4>"), cv.unbind_all("<Button-5>")))
         d.buttons([("Back", False, False), ("Continue", True, True)])
         if not d.show():
             return None

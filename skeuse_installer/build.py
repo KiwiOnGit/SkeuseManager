@@ -34,6 +34,7 @@ STAGE_7 = os.path.join(WORK, "stage_ios7")
 KERNEL_IM4P = os.path.join(WORK, "kernelcache.skeuse.n69")
 KERNEL_IM4P_U = os.path.join(WORK, "kernelcache.skeuse.n69u")
 KERNEL_IM4P_7 = os.path.join(WORK, "kernelcache.skeuse.ios7.n69")
+KERNEL_IM4P_7_U = os.path.join(WORK, "kernelcache.skeuse.ios7.n69u")
 OUT_IPSW = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS6_14D27.ipsw")
 OUT_IPSW_7 = os.path.join(core.IPSW_DIR, "SkeuSE_iPhoneSE_iOS7_14D27.ipsw")
 DATA_TAR_7 = os.path.join(WORK, "ios7_data.tar")
@@ -140,10 +141,10 @@ def fetch_release(log, progress=None, cancel=None, release=None, release_url=Non
     core.download(url + "release.json", meta_path, cancel=cancel)
     meta = json.load(open(meta_path))
     files = {}
-    keys = ("tools", "overlay_ios7", "kernel_ios7") if ios7 else ("tools", "overlay", "kernel", "kernel_n69u", "kernel_n71", "kernel_n71m")
+    keys = ("tools", "overlay_ios7", "kernel_ios7", "kernel_ios7_n69u") if ios7 else ("tools", "overlay", "kernel", "kernel_n69u", "kernel_n71", "kernel_n71m")
     for key in keys:
         if key not in meta:
-            if key in ("kernel_n69u", "kernel_n71", "kernel_n71m"):   # older releases only carry the n69 kernel
+            if key in ("kernel_n69u", "kernel_n71", "kernel_n71m", "kernel_ios7_n69u"):   # optional / newer release deltas
                 continue
             raise StepError(f"Skeuse release {rel} does not include {key}.")
         a = meta[key]
@@ -505,6 +506,31 @@ def build(ipsw10, ipsw6, log, step, cancel, progress=None, ipsw10_overlay=None, 
     return out
 
 
+def _port_kernel_n69u(delta_n69, kc_n69, kc_n69u, out_delta, log, cancel):
+    """Port an n69 kernel delta to n69u on the fly using tools/port_kernel_n69u.py (used when a release
+    does not yet ship a prebuilt kernel_ios7_n69u delta)."""
+    port_tool = os.path.join(R, "tools", "port_kernel_n69u.py")
+    if not os.path.isfile(port_tool):
+        return False
+    raw69 = os.path.join(WORK, "kernel.stock.n69.raw")
+    raw69u = os.path.join(WORK, "kernel.stock.n69u.raw")
+    try:
+        for src, dst in ((kc_n69, raw69), (kc_n69u, raw69u)):
+            p = Proc([sys.executable, "-m", "pyimg4", "im4p", "extract", "-i", src, "-o", dst],
+                     env=env(), on_line=log, cancel=cancel)
+            if p.wait(timeout=600) != 0:
+                return False
+        p = Proc([sys.executable, port_tool, "--stock-n69", raw69, "--stock-n69u", raw69u,
+                  "--delta", delta_n69, "--out", out_delta], env=env(), on_line=log, cancel=cancel)
+        return p.wait(timeout=600) == 0 and os.path.exists(out_delta)
+    finally:
+        for tmp in (raw69, raw69u):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def build_ios7(ipsw10, ipsw7, log, step, cancel, progress=None):
     ok, why = can_build()
     if not ok:
@@ -550,9 +576,21 @@ def build_ios7(ipsw10, ipsw7, log, step, cancel, progress=None):
     shutil.rmtree(STAGE_7, ignore_errors=True)
     step("Packaging the kernel (AMFI + camera + sign-in fix)")
     _kernel_im4p(files["kernel_ios7"], kc_stock["n69ap"], KERNEL_IM4P_7, log, cancel)
+    kern_args = ["--kernel-im4p", KERNEL_IM4P_7]
+    if "n69uap" in kc_stock:
+        delta_7u = files.get("kernel_ios7_n69u")
+        if not delta_7u:
+            ported = os.path.join(WORK, "skeuse-kernel-ios7-n69u.delta")
+            if _port_kernel_n69u(files["kernel_ios7"], kc_stock["n69ap"], kc_stock["n69uap"], ported, log, cancel):
+                delta_7u = ported
+            else:
+                log("Note: could not port the iOS 7 kernel to n69uap; n69u SE boards need a release with kernel_ios7_n69u.")
+        if delta_7u:
+            _kernel_im4p(delta_7u, kc_stock["n69uap"], KERNEL_IM4P_7_U, log, cancel)
+            kern_args += ["--kernel-n69u-im4p", KERNEL_IM4P_7_U]
     step("Building the iOS 7 disk image (this is the long one)")
     p = Proc([sys.executable, os.path.join(R, "tools", "build_skeuse_ipsw.py"), "--stock-ipsw", ipsw10,
-              "--kernel-im4p", KERNEL_IM4P_7, "--out", OUT_IPSW_7], cwd=R, env=env(), on_line=log, cancel=cancel)
+              "--out", OUT_IPSW_7] + kern_args, cwd=R, env=env(), on_line=log, cancel=cancel)
     if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(OUT_IPSW_7):
         raise StepError("Building the Skeuse iOS 7 IPSW failed.\n" + "\n".join(p.lines[-4:]))
     open(REV_FILE_7, "w").write(BUILD_REV)

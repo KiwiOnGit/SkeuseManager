@@ -5,7 +5,9 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import tarfile
+import tempfile
 import time
 
 from . import core, restore
@@ -60,6 +62,29 @@ def _patch_kit(d):
         open(sh, "w").write(src)
 
 
+def _space_free_kit_dir(d):
+    """Legacy iOS Kit's restore.sh breaks when its path contains spaces (e.g. 'Skeuse Manager.app'):
+    it fails with 'The resources folder cannot be found'. Point a space-free symlink in /tmp at d."""
+    if " " not in d:
+        return d
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    link = os.path.join(tempfile.gettempdir(), f"skeuse-legacy-ios-kit-{uid}")
+    if " " in link:
+        link = f"/tmp/skeuse-legacy-ios-kit-{uid}"
+    try:
+        if os.path.islink(link) or os.path.exists(link):
+            if os.path.islink(link) and os.readlink(link) == d:
+                return link
+            if os.path.isdir(link) and not os.path.islink(link):
+                shutil.rmtree(link)
+            else:
+                os.unlink(link)
+        os.symlink(d, link)
+        return link
+    except OSError:
+        return d
+
+
 def install_kit(progress, cancel):
     d = kit_dir()
     if d:
@@ -69,6 +94,9 @@ def install_kit(progress, cancel):
     if missing:
         raise StepError("These common tools are missing on this computer: " + ", ".join(missing) +
                         ".\nInstall them with your system's package manager (Skeuse Manager can't do that without admin rights), then try again.")
+    # Clean any partial/corrupt previous extraction before unpacking a fresh copy.
+    if os.path.isdir(KIT_DIR):
+        shutil.rmtree(KIT_DIR, ignore_errors=True)
     os.makedirs(KIT_DIR, exist_ok=True)
     tgz = os.path.join(KIT_DIR, "kit.tar.gz")
     core.download(KIT_URL, tgz, progress=progress, cancel=cancel)
@@ -154,10 +182,11 @@ class Ramdisk:
                 yes = c.ui.confirm("Legacy iOS Kit is asking", text, "Yes", cancel_label="No")
                 self.proc.send(("y" if yes else "n") + "\n")
 
-        cmd = ["bash", os.path.join(d, "restore.sh")] + _flags()
+        run_dir = _space_free_kit_dir(d)
+        cmd = ["bash", os.path.join(run_dir, "restore.sh")] + _flags()
         c.log("$ restore.sh --sshrd ...")
         env = dict(os.environ, TERM="xterm", device_rd_build=RD_BUILD, skeuse_dfu_only="1")  # same SEP generation as the 15.8.8 SEP turdus installs
-        self.proc = Proc(cmd, cwd=d, env=env, on_line=c.log, cancel=c.cancel)
+        self.proc = Proc(cmd, cwd=run_dir, env=env, on_line=c.log, cancel=c.cancel)
         import threading
         res = {}
 
