@@ -96,6 +96,55 @@ ACTIVATION_INFO = [
 ]
 
 
+class Overall:
+    """How far an install is overall: the steps done, plus how far through the current step it is (its sub-steps
+    and the progress within the active one). A run with no steps (boot, update) is just its sub-steps."""
+
+    def __init__(self):
+        self.n = len(STEPS)
+        self.reset()
+
+    def reset(self):
+        self.skipped = set()
+        self.step = None      # index into STEPS; len(STEPS) when finished; None for a run without steps
+        self.keys = []        # the current step's sub-steps
+        self.sub = 0          # how many of them are through
+        self.pct = None       # progress within the active sub-step (0-100)
+
+    def set_skipped(self, keys):
+        self.skipped = set(keys)
+
+    def set_step(self, i):
+        self.step, self.keys, self.sub, self.pct = i, [], 0, None
+
+    def set_subs(self, items, active):
+        if items is not None:
+            self.keys = [k for k, _ in items]
+            self.sub, self.pct = 0, None
+        elif active == "done":
+            self.sub, self.pct = len(self.keys), None
+        elif active in self.keys:
+            self.sub, self.pct = self.keys.index(active), None
+
+    def set_progress(self, pct):
+        if pct is not None:
+            self.pct = max(0, min(100, pct))
+
+    def percent(self):
+        inside = 0.0
+        if self.keys:
+            inside = min(1.0, (self.sub + (self.pct or 0) / 100) / len(self.keys))
+        elif self.pct is not None:
+            inside = self.pct / 100
+        if self.step is None:
+            return None if not self.keys and self.pct is None else inside * 100
+        if self.step >= self.n:
+            return 100
+        total = max(1, sum(1 for k, _, _ in STEPS if k not in self.skipped))
+        before = sum(1 for i in range(self.step) if STEPS[i][0] not in self.skipped)
+        return min(100.0, (before + inside) / total * 100)
+
+
 class Ctx:
     def __init__(self, ui, state, cancel):
         self.ui, self.state, self.cancel = ui, state, cancel
@@ -120,6 +169,11 @@ class Ctx:
 
     def progress(self, pct, text=""):
         self.ui.set_progress(pct, text)
+
+    def tool(self, pct, label=""):
+        """A tool's own progress bar (e.g. Uploading [===>   ] 45%), separate from the step's progress."""
+        if hasattr(self.ui, "set_tool"):
+            self.ui.set_tool(pct, label)
 
 
 def _dl_progress(ctx, label):

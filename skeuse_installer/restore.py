@@ -188,8 +188,10 @@ class Restorer:
                     pct = int(bar[1]) if bar else None
                     if pct is not None:
                         c.ui.set_progress(pct, hint if pct >= 100 else f"Reading security keys ({pct}%)... {hint}")
+                        c.tool(pct, "Uploading")
 
             rc, _ = self._run("turdus_merula", ["--get-shcblock", ipsw], watch=watch_keys, timeout=900)
+            c.tool(None, "")
             shc = self._newest("block/*restore-shcblock*")
             if rc != 0 or not shc:
                 raise StepError("Could not read the SEP key block from the phone.")
@@ -203,23 +205,37 @@ class Restorer:
         picked2 = {"n": False}
         stage = {"n": 0, "pct": 0, "what": ""}
 
-        def show(pct, text):
+        def show(pct, text, tool=None, label=""):
+            """pct: how far the restore is overall (0-100, the restore sub-step). tool/label: the tool's own bar."""
             stage["pct"] = max(stage["pct"], min(100, int(pct)))
             c.progress(stage["pct"], text)
+            if tool is not None:
+                c.tool(tool, label)
+
+        # idevicerestore_fork's progress: stage 0 checks the phone, 1 sends the NOR data, 2 sends the filesystem,
+        # 3 verifies it, 4 flashes the firmware and 7 is DONE. Each part runs 0.0 to 1.0, except 4 and 7 (just 1.0).
+        SPAN = {0: (0, 3), 1: (3, 28), 2: (28, 62), 3: (62, 82), 4: (82, 96), 7: (100, 100)}
+        WHAT = {0: "Preparing the phone for the restore...", 1: "Preparing the phone for the restore...",
+                2: "Writing the system to the phone...", 3: "Verifying the restore..."}
+
+        def stage_pct(n, part):
+            a, b = SPAN.get(n, SPAN[4])
+            return a + (b - a) * min(max(part, 0.0), 1.0)
 
         def watch(line):
-            # idevicerestore_fork's own progress: 3 stages (checking, sending, writing), each 0.0 to 1.0.
             m = core.RESTORE_PROGRESS.match(line)
             if m:
-                stage["n"], part = int(m.group(1)), float(m.group(2))
-                show((stage["n"] + part) / 3 * 100,
-                     "Writing the system to the phone..." if stage["n"] >= 2 else
-                     f"Sending {stage['what']}..." if stage["what"] else "Sending the restore files...")
-            # An upload within that: "Uploading:   0.4" or "Uploading [===  ]  40.0%" (a part, 0.0 to 1.0).
+                n, part = int(m.group(1)), float(m.group(2))
+                stage["n"], stage["part"] = n, part
+                label = "Uploading" if n in (1, 2) else "Verifying" if n == 3 else "Installing"
+                show(stage_pct(n, part), WHAT.get(n, "Installing the firmware..."), stage_pct(n, part), label)
+            # An upload within a stage: "Uploading:   0.4" or "Uploading [===  ]  40.0%" (a part, 0.0 to 1.0).
             m = core.BAR_PART.match(line) or core.BAR_LINE.match(line)
             if m:
                 part = float(m.group(2)) / (1 if m.re is core.BAR_PART else 100)
-                show((stage["n"] + min(part, 1.0)) / 3 * 100, f"Uploading {stage['what'] or 'file'}...")
+                n = stage["n"]
+                pct = stage_pct(n, part) if n in (1, 2) else stage["pct"]
+                show(stage["pct"], WHAT.get(n, f"Uploading {stage['what'] or 'file'}..."), pct, "Uploading")
             if line.startswith("Sending ") and line.endswith("..."):
                 stage["what"] = line[len("Sending "):-3].split(" (")[0]
             if not picked2["n"] and re.match(r"\s*\[1\]\s", line):
@@ -242,6 +258,7 @@ class Restorer:
                 raise StepError("USB_PERMISSION")
             raise StepError("The restore did not finish.\n" + "\n".join(proc.lines[-4:]))
         c.progress(100)
+        c.tool(None, "")
 
     # -------------------------------------------------------------- boot blocks + tethered boot
     def _sep_img4(self, required=True):

@@ -45,12 +45,16 @@ XX.............XX
 
 # ------------------------------------------------------------------ output
 class Screen:
-    """Scrolling text, with one status line (the progress bar) kept at the bottom."""
+    """Scrolling text, with two status lines kept at the bottom: the tool's own bar (e.g. Uploading [===>   ]) and
+    the overall install bar below it. The tool line only shows while a tool is reporting progress."""
 
     def __init__(self):
         self.lock = threading.RLock()
-        self.status = ""
+        self.tool = ""      # the tool's line: Uploading [===>      ]  44%
+        self.status = ""    # the overall install line
+        self.drawn = 0      # how many status lines are on screen
         self.last = None
+        self.tool_last = None
 
     def width(self):
         return shutil.get_terminal_size((80, 24)).columns
@@ -61,37 +65,73 @@ class Screen:
             print(s, flush=True)
             self._draw()
 
+    def _rows(self):
+        return [r for r in (self.tool, self.status) if r]
+
+    def _erase(self):
+        if TTY and self.drawn:
+            sys.stdout.write("\r" + (f"\033[{self.drawn - 1}A" if self.drawn > 1 else "") + "\033[J")
+            self.drawn = 0
+
+    def _draw(self):
+        if TTY:
+            rows = self._rows()
+            if rows:
+                sys.stdout.write("\n".join(rows))
+                sys.stdout.flush()
+            self.drawn = len(rows)
+
+    def _redraw(self, attr, value):
+        with self.lock:
+            self._erase()
+            setattr(self, attr, value)
+            self._draw()
+
+    def set_tool(self, pct, label):
+        """The tool's own bar, Legacy iOS Kit style: Uploading [=====>     ]  44%."""
+        with self.lock:
+            if not TTY:  # piped: one line per tenth or label change (not the 100% one: that prints as a finished line)
+                key = (None if pct is None else int(pct) // 10, label)
+                if label and pct is not None and pct < 100 and key != self.tool_last:
+                    self.tool_last = key
+                    print(f"  {label} {int(pct)}%", flush=True)
+                return
+            if pct is None and not label:
+                if self.tool:
+                    self._redraw("tool", "")
+                return
+            w = max(16, min(30, self.width() - len(label) - 12))
+            if pct is None:
+                self._redraw("tool", f"  {BLUE}…{RESET} {GREY}{label[:self.width() - 6]}{RESET}")
+                return
+            pct = max(0, min(100, pct))
+            full = int(pct * w / 100)
+            fill = "=" * full + (">" if full < w else "")
+            bar = f"{BLUE}{fill}{TRACK}{' ' * (w - len(fill))}{RESET}"
+            self._redraw("tool", f"  {GREY}{label[:24]:<24}{RESET} [{bar}] {int(pct):3d}%")
+
     def set_status(self, pct, text):
         with self.lock:
             if not TTY:  # piped: one line per new message or tenth
                 key = (None if pct is None else int(pct) // 10, text.split("  ")[0])
                 if (text or pct is not None) and key != self.last:
                     self.last = key
-                    print(f"  {'' if pct is None else f'{int(pct)}% '}{text}", flush=True)
+                    print(f"  {'' if pct is None else f'{int(pct)}% '}{text}".rstrip(), flush=True)
                 return
-            self._erase()
             if pct is None:
-                self.status = f"  {BLUE}…{RESET} {text[:self.width() - 6]}" if text else ""
+                status = f"  {BLUE}…{RESET} {text[:self.width() - 6]}" if text else ""
             else:
                 n = 24
                 full = int(max(0, min(pct, 100)) * n / 100)
                 bar = f"{BLUE}{'█' * full}{TRACK}{'█' * (n - full)}{RESET}"
-                self.status = f"  {bar} {int(pct):3d}%  {GREY}{text[:max(0, self.width() - n - 12)]}{RESET}"
-            self._draw()
-
-    def _erase(self):
-        if TTY and self.status:
-            sys.stdout.write("\r\033[K")
-
-    def _draw(self):
-        if TTY and self.status:
-            sys.stdout.write(self.status)
-            sys.stdout.flush()
+                status = f"  {bar} {int(pct):3d}%  {GREY}{text[:max(0, self.width() - n - 12)]}{RESET}"
+            self._redraw("status", status)
 
     def clear_status(self):
+        """Hide both bars (before a prompt or a line of output that takes over the screen)."""
         with self.lock:
             self._erase()
-            self.status = ""
+            self.tool = self.status = ""
 
 
 out = Screen()
@@ -387,6 +427,8 @@ class Terminal:
         self.active = None
         self.failed = False
         self.bar_label = ""
+        self.overall = stages.Overall()
+        self.bar_text = ""
 
     def begin_run(self, kind):
         if self.logf:
@@ -405,26 +447,46 @@ class Terminal:
     def log(self, s):
         self.flog(s)
         bar = core.bar_line(str(s))
-        if bar:   # redraw one bar in place; only the finished one stays in the scrollback
+        if bar:   # the tool's own bar (the line above the overall one); only the finished one stays in the scrollback
             label, pct = bar
             if pct < 100:
                 self.bar_label = label
-                out.set_status(pct, label)
+                out.set_tool(pct, label)
                 return
             self.bar_label = ""
-            out.clear_status()
+            out.set_tool(None, "")
             s = f"{label} 100%"
         for ln in str(s).splitlines() or [""]:
             say(f"  {TRACK}│{RESET} {GREY}{ln}{RESET}")
 
+    def set_tool(self, pct, label=""):
+        out.set_tool(pct, label)
+
+    def _draw_overall(self):
+        pct = self.overall.percent()
+        text = self.bar_text
+        if self.overall.step is not None and 0 <= self.overall.step < len(stages.STEPS) and text:
+            name = stages.STEPS[self.overall.step][1]
+            if name.lower() not in text.lower():
+                text = f"{name} · {text}"
+        if pct is None:
+            out.set_status(None, text)
+        else:
+            out.set_status(pct, text)
+
     def set_skipped(self, keys):
-        pass
+        self.overall.set_skipped(keys)
+        self._draw_overall()
 
     def set_step(self, i):
+        out.set_tool(None, "")
+        self.overall.set_step(i)
+        self.bar_text = ""
         out.clear_status()
         if i < len(stages.STEPS):
             self.flog(f"== step {i + 1}: {stages.STEPS[i][1]}")
             heading(f"Step {i + 1} of {len(stages.STEPS)}: {stages.STEPS[i][1]}")
+        self._draw_overall()
 
     def headline(self, title, sub=""):
         out.clear_status()
@@ -436,6 +498,7 @@ class Terminal:
             self.subs = list(items)
             self.active = None
         keys = [k for k, _ in self.subs]
+        self.overall.set_subs(items, active)
         if active == "done":
             out.clear_status()
             if self.active in keys:
@@ -446,11 +509,17 @@ class Terminal:
             if self.active in keys and keys.index(self.active) < keys.index(active):
                 ok(dict(self.subs)[self.active])
             self.active = active
+            self.bar_text = ""
             self.flog(f"   > {active}")
             say(f"  {BLUE}●{RESET} {BOLD}{dict(self.subs)[active]}{RESET}  {GREY}{keys.index(active) + 1}/{len(keys)}{RESET}")
+        self._draw_overall()
 
     def set_progress(self, pct, text):
-        out.set_status(pct, text or ("" if pct is None else self.bar_label))
+        """pct: progress within the current sub-step; text: what it is doing. The bottom bar shows the install overall."""
+        self.overall.set_progress(pct)
+        if text:
+            self.bar_text = text
+        self._draw_overall()
 
     def say(self, title, text):
         self.flog(f"[dialog] {title}: {text}")

@@ -1011,6 +1011,9 @@ class App(tk.Tk):
             else:
                 lbl.config(text=f"○   {name}", fg=MUTED, font=_font(13))
 
+    def set_tool(self, pct, label=""):
+        pass   # the window has one bar; a tool's own progress bar is a terminal feature for now
+
     def set_progress(self, pct, text):
         self._post(self._set_progress, pct, text)
 
