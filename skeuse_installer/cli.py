@@ -100,15 +100,17 @@ class Screen:
                 if self.tool:
                     self._redraw("tool", "")
                 return
+            # Same gutter as the scrolling lines above it, so the tool's bar reads as part of the tool's output
+            # (and not as a second install bar next to the overall one below).
             w = max(16, min(30, self.width() - len(label) - 12))
             if pct is None:
-                self._redraw("tool", f"  {BLUE}…{RESET} {GREY}{label[:self.width() - 6]}{RESET}")
+                self._redraw("tool", f"  {TRACK}│{RESET} {BLUE}…{RESET} {GREY}{label[:self.width() - 9]}{RESET}")
                 return
             pct = max(0, min(100, pct))
             full = int(pct * w / 100)
             fill = "=" * full + (">" if full < w else "")
             bar = f"{BLUE}{fill}{TRACK}{' ' * (w - len(fill))}{RESET}"
-            self._redraw("tool", f"  {GREY}{label[:24]:<24}{RESET} [{bar}] {int(pct):3d}%")
+            self._redraw("tool", f"  {TRACK}│{RESET} {GREY}{label[:24]}{RESET} [{bar}] {int(pct):3d}%")
 
     def set_status(self, pct, text):
         with self.lock:
@@ -469,6 +471,8 @@ class Terminal:
             name = stages.STEPS[self.overall.step][1]
             if name.lower() not in text.lower():
                 text = f"{name} · {text}"
+        if text:
+            text = f"Overall · {text}"   # the bottom bar is the whole install, not just the tool above it
         if pct is None:
             out.set_status(None, text)
         else:
