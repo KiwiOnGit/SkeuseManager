@@ -669,7 +669,7 @@ def installed(state):
 
 
 def reset_progress(state):
-    for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done"):
+    for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done", "rd_finish"):
         state.set(k, 0 if k == "step" else False)
 
 

@@ -401,6 +401,138 @@ class Ramdisk:
             _, o = self.run("sync; umount /mnt1; echo UMOUNT=$?", timeout=120)
             c.log(o.strip())
 
+    def _mnt_write(self, path, data, mode, owner):
+        """Write bytes under a mounted phone volume (/mnt1 or /mnt2), then set owner and mode. Raises on failure."""
+        if not self._put(path, data):
+            raise StepError(f"Uploading {path} to the ramdisk did not verify.")
+        rc, out = self.run(f"chown {owner} '{path}' && chmod {mode:o} '{path}' && echo OK", timeout=30)
+        if "OK" not in out:
+            raise StepError(f"Could not set the owner or mode of {path}: {out.strip()}")
+
+    def finish_ios6(self, hack, saved=None, enhancements=None, stamps=()):
+        """Do the finish-up writes on the phone's volumes before the first start, so Skeuse comes up ready:
+        CommCenter swap, activation (phone.hacktivate / phone.install_records), enhancements and the release stamp.
+        With these in place the Finish up step only has to install Veteris and set the SSH password."""
+        from . import phone
+        c = self.c
+        c.progress(None, "Finishing touches...")
+        rc, out = self.run("mkdir -p /mnt1 /mnt2; "
+                           "mount | grep -q ' on /mnt1 ' || /sbin/mount_hfs /dev/disk0s1s1 /mnt1 2>&1; "
+                           "mount | grep -q ' on /mnt2 ' || /sbin/mount_hfs /dev/disk0s1s2 /mnt2 2>&1; "
+                           "mount | grep -E ' on /mnt[12] '", timeout=60)
+        c.log(out.strip())
+        if not re.search(r" on /mnt1 ", out) or not re.search(r" on /mnt2 ", out):
+            raise StepError("The phone's volumes could not be mounted in the ramdisk for the finishing touches.")
+        try:
+            # the iOS 10 CommCenter crashes on every boot and blocks CoreTelephony: swap in the modem-less one
+            # (current images already ship it that way, so this usually changes nothing)
+            rc, out = self.run(
+                f"[ -f /mnt1{phone.CC10} ] && mv -f /mnt1{phone.CC10} /mnt1{phone.CC10}.off && echo parked; "
+                f"[ -f /mnt1{phone.CCL} ] || {{ cp /mnt1/.skeuse_backup/disabled_daemons/com.apple.CommCenterLite.plist "
+                f"/mnt1{phone.CCL} && echo lite; }}; true", timeout=30)
+            if "parked" in out or "lite" in out:
+                c.log("Cellular daemon swapped for the modem-less one.")
+            if hack:
+                self._hacktivate_mnt1()
+            elif saved:
+                self._install_records_mnt2(saved)
+            if enhancements:
+                import plistlib
+                clean = {str(k): bool(v) for k, v in enhancements.items()}
+                self.run("mkdir -p /mnt2/mobile/Library/Preferences", timeout=30)
+                self._mnt_write("/mnt2/mobile/Library/Preferences/com.skeuse.enhancements.plist",
+                                plistlib.dumps(clean, fmt=plistlib.FMT_BINARY), 0o644, "501:501")
+                disabled = [k for k, v in clean.items() if not v]
+                c.log("Enhancement preferences written" + (f" (disabled: {', '.join(disabled)})" if disabled else " (all enabled)") + ".")
+            for path, data in stamps:
+                try:
+                    self.run(f"mkdir -p '/mnt1{os.path.dirname(path)}'", timeout=30)
+                    self._mnt_write("/mnt1" + path, data, 0o644, "0:0")
+                except Exception as e:
+                    c.log(f"Note: could not save {path} on the phone ({e}).")
+        finally:
+            _, o = self.run("sync; umount /mnt2 /mnt1; echo UMOUNT=$?", timeout=120)
+            c.log(o.strip())
+
+    def _hacktivate_mnt1(self):
+        """phone.hacktivate on the unmounted system volume. Current images do it in-OS via the lockdownd shim."""
+        from . import phone
+        c = self.c
+        rc, _ = self.run(f"[ -f /mnt1{phone.LOCKDOWN_SHIM} ]")
+        if rc == 0:
+            c.log("Activation is handled by the image (lockdownd shim).")
+            return
+        ld = "/mnt1" + phone.LOCKDOWN
+        rc, cur = self.run(f"dd if={ld} bs=1 skip={phone.HACT_OFFSET} count=2 2>/dev/null", timeout=20, raw=True)
+        if cur == phone.HACT:
+            c.log("Already hacktivated.")
+            return
+        if rc != 0 or len(cur) != 2:
+            raise StepError("Could not read lockdownd in the phone's system volume.")
+        if cur != phone.STOCK:
+            c.log(f"hacktivate: unexpected bytes at {phone.LOCKDOWN}@{phone.HACT_OFFSET:#x}: {cur.hex()} "
+                  f"(expected {phone.STOCK.hex()}); lockdownd is not the stock build, so it was left untouched.")
+            return
+        self.run(f"[ -f {ld}.orig ] || cp {ld} {ld}.orig")
+        self.run(f"printf '\\001\\042' | dd of={ld} bs=1 seek={phone.HACT_OFFSET} conv=notrunc 2>&1")
+        rc, new = self.run(f"dd if={ld} bs=1 skip={phone.HACT_OFFSET} count=2 2>/dev/null", timeout=20, raw=True)
+        if new != phone.HACT:
+            raise StepError("Could not patch lockdownd on the phone.")
+        self.run(f"which ldid >/dev/null && ldid -e {ld} > /tmp/ld.ent && ldid -S/tmp/ld.ent {ld}")
+        c.log("Hacktivation applied.")
+
+    def _install_records_mnt2(self, found):
+        """phone.install_records on the unmounted data volume."""
+        c = self.c
+        lk = "/mnt2/root/Library/Lockdown"
+        fp = "/mnt2/mobile/Library/FairPlay/iTunes_Control/iTunes"
+        rc, out = self.run(f"mkdir -p '{lk}/activation_records' '{fp}' && chown 0:0 /mnt2/root/Library '{lk}' "
+                           f"'{lk}/activation_records' && chown -R 501:501 /mnt2/mobile/Library/FairPlay && echo OK", timeout=30)
+        if "OK" not in out:
+            raise StepError("Could not prepare the activation folders on the phone: " + out.strip())
+        self._mnt_write(fp + "/IC-Info.sisv", open(found["ic_info"], "rb").read(), 0o644, "501:501")
+        c.log("IC-Info.sisv installed.")
+        if found.get("activation_record"):
+            self._mnt_write(lk + "/activation_records/activation_record.plist", open(found["activation_record"], "rb").read(), 0o644, "0:0")
+            c.log("Activation record installed.")
+        for key, mode in (("device_private_key", 0o600), ("device_public_key", 0o644)):
+            if found.get(key):
+                self._mnt_write(lk + "/" + key + ".pem", open(found[key], "rb").read(), mode, "0:0")
+                c.log(f"{key}.pem installed.")
+        ark_src = found.get("mad_ark") or found.get("data_ark")
+        if ark_src:  # the captured ark carries the IMEI and the device key pair; captured values win
+            try:
+                new = plistlib.load(open(ark_src, "rb"))
+                rc, cur = self.run(f"cat '{lk}/data_ark.plist' 2>/dev/null", timeout=20, raw=True)
+                ark = plistlib.loads(cur) if cur else {}
+                ark.update(new)
+                self._mnt_write(lk + "/data_ark.plist", plistlib.dumps(ark, fmt=plistlib.FMT_XML), 0o644, "0:0")
+                c.log("data_ark.plist merged.")
+            except Exception:
+                pass
+        if found.get("commcenter"):
+            self.run("mkdir -p /mnt2/wireless/Library/Preferences", timeout=30)
+            self._mnt_write("/mnt2/wireless/Library/Preferences/com.apple.commcenter.device_specific_nobackup.plist",
+                            open(found["commcenter"], "rb").read(), 0o600, "25:25")  # _wireless
+            c.log("Baseband identity installed.")
+        if found.get("factorydata"):
+            try:
+                fd = found["factorydata"]
+                dst = "/mnt1/System/Library/Caches/com.apple.factorydata"
+                self.run(f"rm -rf '{dst}' && mkdir -p '{dst}' && chown 0:0 '{dst}'", timeout=60)
+                for root, dirs, files in os.walk(fd):
+                    rel0 = os.path.relpath(root, fd)
+                    for d in dirs:
+                        rel = os.path.normpath(os.path.join(rel0, d))
+                        self.run(f"mkdir -p '{dst}/{rel}' && chown 0:0 '{dst}/{rel}'", timeout=30)
+                    for f in files:
+                        rel = os.path.normpath(os.path.join(rel0, f))
+                        self._mnt_write(f"{dst}/{rel}", open(os.path.join(root, f), "rb").read(), 0o644, "0:0")
+                c.log("Factory data installed.")
+            except Exception as e:
+                c.log(f"Factory data not installed: {e}")
+        self.run(f"chflags -R schg '{lk}/activation_records' '{lk}/device_private_key.pem' 2>/dev/null; true", timeout=30)
+
     def collect_debug_report(self):
         """Read-only diagnostic dump of NVRAM, rootfs, SEP loader, system/crash logs, and activation presence."""
         c = self.c

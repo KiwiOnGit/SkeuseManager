@@ -193,6 +193,7 @@ def step_prep(c):
             raise Cancelled()
     c.state.set("mode", mode)
     c.state.set("veteris_done", False)  # a fresh install installs Veteris again in the last step
+    c.state.set("rd_finish", False)     # set once the ramdisk has done the finish-up writes; then Finish up skips the restart
     c.ui.set_skipped(skipped(c.state))
     ios7 = is_ios7(c.state)
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
@@ -403,6 +404,12 @@ def step_ios6(c):
         if not ios7:
             rd.screen.show(100, "fix")
             rd.fix_ios6_system()
+            hack = c.state.get("mode") == "hack"
+            saved = None if hack else ramdisk.saved()
+            if not hack and not saved:
+                c.log("No saved activation files; the activation will be applied after first start.")
+            rd.finish_ios6(hack, saved, c.state.get("enhancements"), phone_update.stamp_files(build.RELEASE, c.log, dev=c.dev))
+            c.state.set("rd_finish", True)
         rd.screen.show(100, "restart")
         rd.reboot()  # clean reboot: a hard reset loses the ramdisk's writes
         rd.screen.stop()
@@ -460,15 +467,19 @@ def _cellular_option(c, ssh):
 def step_finish(c):
     _ensure_tools(c)
     c.ui.headline("Finishing up", "Skeuse is starting for the first time.")
-    c.subs(FINISH_SUBS)
+    c.subs(FINISH_SUBS if not c.state.get("rd_finish") else
+            [x for x in FINISH_SUBS if x[0] not in ("records", "restart", "boot")])
     c.sub("wait")
     c.ui.set_progress(None, "Waiting for Skeuse to come up (a few minutes)... If stuck on the checkra1n screen, stop and use 'Boot my phone'.")
     ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
+    rd_finish = c.state.get("rd_finish")
     hack = c.state.get("mode") == "hack"
     saved = None if hack else ramdisk.saved()
     try:
         phone.park_commcenter(ssh, c.log)
-        if hack or saved:
+        if rd_finish:
+            c.log("Activation, enhancements and release stamp were applied by the ramdisk; no restart needed.")
+        elif hack or saved:
             c.sub("records")
             if hack:
                 phone.hacktivate(ssh, c.log)
@@ -498,10 +509,11 @@ def step_finish(c):
                 c.state.set("veteris_done", True)
             except StepError as e:   # optional: never fail the install over it
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
-        if c.state.get("enhancements"):
+        if c.state.get("enhancements") and not rd_finish:
             phone.apply_enhancements(ssh, c.state.get("enhancements"), c.log)
         _cellular_option(c, ssh)
-        phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log, dev=c.dev)
+        if not rd_finish:
+            phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log, dev=c.dev)
         c.sub("ssh")
         _password_dialog(c, ssh)
     finally:

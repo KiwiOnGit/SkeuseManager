@@ -454,7 +454,7 @@ class App(tk.Tk):
         prev = self.state.get("ios")
         self.state.set("ios", ver)
         if (prev and prev != ver) or (prev_dev and prev_dev != dev.key):   # another phone needs its own IPSW: start over
-            for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done"):
+            for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done", "rd_finish"):
                 self.state.set(k, 0 if k == "step" else False)
             self._welcome()
         elif shown_dev is not dev:
@@ -711,7 +711,7 @@ class App(tk.Tk):
     def _start_over(self):
         if not self._dialog("Start over", "Begin again from the first step?", [("Cancel", False, False), ("Start over", True, True)]):
             return
-        for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done"):
+        for k in ("step", "rd_done", "ios6_restored", "var_fixed", "veteris_done", "rd_finish"):
             self.state.set(k, 0 if k == "step" else False)
         self.start_at = 0
         self.btn_main.config(text="Start")
