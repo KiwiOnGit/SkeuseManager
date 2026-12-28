@@ -183,10 +183,11 @@ class Restorer:
             c.ui.set_progress(None, f"Reading security keys... {hint}")
 
             def watch_keys(line):
-                m = re.search(r"(\d{1,3})(?:\.\d+)?\s*%", line)
-                if m:
-                    pct = min(100, int(m.group(1)))
-                    c.ui.set_progress(pct, hint if pct >= 100 else f"Reading security keys ({pct}%)... {hint}")
+                if "Uploading" in line and "%" in line or core.BAR_PART.match(line):
+                    bar = core.bar_line(line)
+                    pct = int(bar[1]) if bar else None
+                    if pct is not None:
+                        c.ui.set_progress(pct, hint if pct >= 100 else f"Reading security keys ({pct}%)... {hint}")
 
             rc, _ = self._run("turdus_merula", ["--get-shcblock", ipsw], watch=watch_keys, timeout=900)
             shc = self._newest("block/*restore-shcblock*")
@@ -200,11 +201,27 @@ class Restorer:
         c.sub("restore")
         sent = {"yes": False}
         picked2 = {"n": False}
+        stage = {"n": 0, "pct": 0, "what": ""}
+
+        def show(pct, text):
+            stage["pct"] = max(stage["pct"], min(100, int(pct)))
+            c.progress(stage["pct"], text)
 
         def watch(line):
-            m = re.search(r"(\d{1,3})(?:\.\d+)?\s*%", line)
+            # idevicerestore_fork's own progress: 3 stages (checking, sending, writing), each 0.0 to 1.0.
+            m = core.RESTORE_PROGRESS.match(line)
             if m:
-                c.progress(int(m.group(1)))
+                stage["n"], part = int(m.group(1)), float(m.group(2))
+                show((stage["n"] + part) / 3 * 100,
+                     "Writing the system to the phone..." if stage["n"] >= 2 else
+                     f"Sending {stage['what']}..." if stage["what"] else "Sending the restore files...")
+            # An upload within that: "Uploading:   0.4" or "Uploading [===  ]  40.0%" (a part, 0.0 to 1.0).
+            m = core.BAR_PART.match(line) or core.BAR_LINE.match(line)
+            if m:
+                part = float(m.group(2)) / (1 if m.re is core.BAR_PART else 100)
+                show((stage["n"] + min(part, 1.0)) / 3 * 100, f"Uploading {stage['what'] or 'file'}...")
+            if line.startswith("Sending ") and line.endswith("..."):
+                stage["what"] = line[len("Sending "):-3].split(" (")[0]
             if not picked2["n"] and re.match(r"\s*\[1\]\s", line):
                 picked2["n"] = True
                 proc.send("1\n")
@@ -214,7 +231,10 @@ class Restorer:
 
         cmd = [os.path.join(self.bin, "turdus_merula"), "-o", "-P", "--load-shcblock", shc, ipsw]
         c.log("$ turdus_merula -o -P --load-shcblock <block> <ipsw>")
-        proc = Proc(cmd, cwd=self.cwd, on_line=c.log, cancel=c.cancel)
+        def log_line(s):   # progress lines move the bar; they do not need a line of their own
+            if not (core.RESTORE_PROGRESS.match(s) or core.BAR_PART.match(s) or core.BAR_TEXT.match(s) or core.BAR_LINE.match(s)):
+                c.log(s)
+        proc = Proc(cmd, cwd=self.cwd, on_line=log_line, cancel=c.cancel)
         rc = proc.wait(timeout=7200, watch=watch)
         text = "\n".join(proc.lines[-60:])
         if rc != 0:
