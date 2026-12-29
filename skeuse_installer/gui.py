@@ -350,35 +350,36 @@ class App(tk.Tk):
             cards.append(self._ios7_card)
         for c in (self._ios6_card, self._ios6_6s_card, self._ios6_6splus_card, self._ios7_card):
             c.grid_forget()
-        cols = 2
-        for i, c in enumerate(cards):
-            r, col = divmod(i, cols)
-            c.grid(row=r, column=col, sticky="nsew", padx=(0, 16 if col < cols - 1 else 0), pady=(0, 16))
-        for col in range(cols):
-            self._picker_row.grid_columnconfigure(col, weight=1, uniform="cards")
+        # One row, so no phone can end up below the bottom edge: the window scrolls neither way here.
+        for col in range(4):
+            used = col < len(cards)
+            self._picker_row.grid_columnconfigure(col, weight=int(used), uniform="cards" if used else "")
+        for col, c in enumerate(cards):
+            c.grid(row=0, column=col, sticky="nsew", padx=(0, 12 if col < len(cards) - 1 else 0))
         self._picker_row.update_idletasks()
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        req_w = min(self._picker_row.winfo_reqwidth() + 80, max(780, sw - 60))
-        self.minsize(min(max(860, req_w), max(780, sw - 60)), min(620, max(540, sh - 80)))
 
     def _ios_card(self, row, ver, title, blurb, img, enabled, dev):
-        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=22, pady=18, cursor="hand2" if enabled else "")
+        card = tk.Frame(row, bg=CARD, highlightbackground=LINE, highlightthickness=1, padx=12, pady=14, cursor="hand2" if enabled else "")
         try:
             im = tk.PhotoImage(file=os.path.join(core.APP_DIR, "assets", img))
-            self._ios_imgs[(ver, dev.key)] = im.zoom(1).subsample(2)
-            tk.Label(card, image=self._ios_imgs[(ver, dev.key)], bg=CARD).pack(side="left")
+            self._ios_imgs[(ver, dev.key)] = im.subsample(3)
+            tk.Label(card, image=self._ios_imgs[(ver, dev.key)], bg=CARD).pack()
         except tk.TclError:
             pass
         txt = tk.Frame(card, bg=CARD)
-        txt.pack(side="left", padx=(20, 8), anchor="n", pady=(16, 0), fill="x", expand=True)
-        tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
-        tk.Label(txt, text=dev.name, font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
-        tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
+        txt.pack(fill="both", expand=True, pady=(10, 0))
+        tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK).pack(fill="x")
+        name = tk.Label(txt, text=dev.name, font=_font(12), bg=CARD, fg=MUTED)
+        name.pack(fill="x")
+        note = tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, wraplength=150)
+        note.pack(fill="x", pady=(8, 0))
+        for lbl in (name, note):   # wrap to the card's width, which depends on the window and the number of cards
+            lbl.bind("<Configure>", lambda e: e.widget.config(wraplength=max(100, e.width - 4)))
         btn = ttk.Button(txt, text="Select" if enabled else "Coming soon", style="Accent.TButton",
                          command=(lambda: self._choose_ios(ver, dev)) if enabled else None, state="normal" if enabled else "disabled")
-        btn.pack(anchor="w", pady=(18, 0))
+        btn.pack(side="bottom", pady=(12, 0))
         if enabled:
-            for w in (card,) + tuple(card.winfo_children()):
+            for w in (card,) + tuple(card.winfo_children()) + tuple(txt.winfo_children()):
                 if not isinstance(w, ttk.Button):
                     w.bind("<Button-1>", lambda e: self._choose_ios(ver, dev))
         return card
@@ -907,6 +908,16 @@ class App(tk.Tk):
         cv.configure(height=min(req_h, max_h))
         if req_h > max_h:
             sb.pack(side="right", fill="y")
+        d.buttons([("Back", False, False), ("Continue", True, True)])
+        d.update_idletasks()
+        # Shrink the list by however much the whole dialog overshoots the screen (title bar, menu bar and Dock included),
+        # so Continue is always on screen whatever the fonts and text wrapping add up to.
+        over = d.winfo_reqheight() - (self.winfo_screenheight() - 150)
+        if over > 0:
+            cv.configure(height=max(120, int(cv.cget("height")) - over))
+            if not sb.winfo_manager():
+                sb.pack(side="right", fill="y", before=cv)
+        if sb.winfo_manager():
             def _wheel(e):
                 delta = -1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else 1
                 cv.yview_scroll(delta, "units")
@@ -914,7 +925,6 @@ class App(tk.Tk):
             cv.bind_all("<Button-4>", _wheel)
             cv.bind_all("<Button-5>", _wheel)
             d.bind("<Destroy>", lambda _e: (cv.unbind_all("<MouseWheel>"), cv.unbind_all("<Button-4>"), cv.unbind_all("<Button-5>")))
-        d.buttons([("Back", False, False), ("Continue", True, True)])
         if not d.show():
             return None
         return {k: True if k in required else v.get() for k, v in vars_map.items()}
