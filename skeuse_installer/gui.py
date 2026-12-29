@@ -339,6 +339,8 @@ class App(tk.Tk):
                                                 "ios6_6s.png", True, devices.IPHONE6SPLUS)
         self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.",
                                          "ios7.png", True, devices.SE)
+        self._ios7_6s_card = self._ios_card(row, "7", "iOS 7.1.2", "Experimental, tested on one phone. No passcode or Touch ID.",
+                                            "ios7.png", True, devices.IPHONE6S)
         self._more_lbl = tk.Label(pg, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="w",
                                   justify="left")
         self._more_lbl.pack(fill="x", padx=40, pady=(18, 0))
@@ -347,11 +349,11 @@ class App(tk.Tk):
     def _refresh_picker(self):
         cards = [self._ios6_card, self._ios6_6s_card, self._ios6_6splus_card]
         if self.state.get("beta_images", False):
-            cards.append(self._ios7_card)
-        for c in (self._ios6_card, self._ios6_6s_card, self._ios6_6splus_card, self._ios7_card):
+            cards += [self._ios7_card, self._ios7_6s_card]
+        for c in (self._ios6_card, self._ios6_6s_card, self._ios6_6splus_card, self._ios7_card, self._ios7_6s_card):
             c.grid_forget()
         # One row, so no phone can end up below the bottom edge: the window scrolls neither way here.
-        for col in range(4):
+        for col in range(5):
             used = col < len(cards)
             self._picker_row.grid_columnconfigure(col, weight=int(used), uniform="cards" if used else "")
         for col, c in enumerate(cards):
@@ -421,7 +423,8 @@ class App(tk.Tk):
         prev_dev = self.state.get("device")
         if ver == "7":
             d = Dialog(self, "iOS 7 is an experimental beta", 460)
-            d.text("iOS 7.1.2 for iPhone SE is still experimental (Skeuse v1.2.0: GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
+            d.text((stages.IOS7_6S_NOTE + "\n\n" if dev is not devices.SE else "") +
+                   "iOS 7.1.2 for iPhone SE is still experimental (Skeuse v1.2.0: GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
                    "Only continue if you are testing and okay with restoring your phone again.")
             d.buttons([("Back", False, False), ("Continue", True, "danger")])
             if not d.show():

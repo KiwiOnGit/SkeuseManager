@@ -1,0 +1,224 @@
+--- a/h6isp_mediacapture.c
++++ b/h6isp_mediacapture.c
+@@ -157,6 +157,7 @@
+ 
+ #define H6_NUM_STREAMS  2
+ #define H6_NUM_SLOTS    8
++#define H6_SETTINGS     "/private/var/mobile/Media/skeuse_cam.txt"
+ #define H6_ASSET_DIR    "/System/Library/MediaCapture/H6ISP"
+ #define H6_LOG_PATH     "/var/log/skeuse_h6isp.log"
+ #define PIXFMT_420V     0x34323076u /* '420v' */
+@@ -760,6 +761,7 @@
+     CMVideoFormatDescriptionRef active_fmt_desc;
+ 
+     uint32_t             preview_w, preview_h;
++    int64_t              last_pub_ns;  /* pacing: some sensor modes run much faster than 30 fps; publish at about 30 */
+     uint32_t             out_w;
+     uint32_t             out_h;
+     uint32_t             out_pixfmt;
+@@ -867,7 +869,7 @@
+     uint64_t async_ref[8];
+     for (int i = 0; i < H6_NUM_SLOTS; i++) {
+         H6BufferSlot *s = &st->slots[i];
+-        CVPixelBufferRef chk_pb = st->out_w != 4032 && s->bgra_pb ? s->bgra_pb : s->pb;
++        CVPixelBufferRef chk_pb = st->out_w == st->preview_w && s->bgra_pb ? s->bgra_pb : s->pb;
+         if (!s->in_isp && s->pb && s->surf && chk_pb && p_CFGetRetainCount(chk_pb) == 1) {
+             struct H6ISPSendBufferArgs arg;
+             memset(&arg, 0, sizeof(arg));
+@@ -1119,6 +1121,18 @@
+     uint32_t sc_crop_x, sc_crop_y, sc_crop_w, sc_crop_h;
+ } H6ISPPreset;
+ 
++/* Settings file (can be changed over USB, read at every camera start): "video photo".
++ * Video (16:9): 8 = normal video (default), 3 = the same view from the other mode group, 5 = full view, binned, 4 = Skeuse's
++ * original (half the view). Photo: 5 = Skeuse's original for iOS 7 (default), 6 = the full view scaled to 2048x1536,
++ * 7 = full resolution (on a 6s with iOS 7: green lines in the preview, and the phone froze). */
++static uint32_t cam_setting(int photo) {
++    char b[8] = {0};
++    int fd = open(H6_SETTINGS, O_RDONLY);
++    if (fd >= 0) { if (read(fd, b, sizeof(b) - 1) < 0) b[0] = 0; close(fd); }
++    if (photo) return b[0] && b[1] == ' ' && (b[2] == '6' || b[2] == '7') ? (uint32_t)(b[2] - '0') : 5;
++    return (b[0] == '3' || b[0] == '4' || b[0] == '5') ? (uint32_t)(b[0] - '0') : 8;
++}
++
+ static void choose_isp_preset(uint32_t ch, uint32_t out_w, uint32_t out_h, H6ISPPreset *p) {
+     memset(p, 0, sizeof(*p));
+     /* Check if aspect ratio is roughly 16:9 (w/h > 1.55) */
+@@ -1129,8 +1143,29 @@
+         p->sc_crop_h = 3024;
+         return;
+     }
++    if (ch == 0 && out_w == 2048 && out_h == 1536) {
++        /* Row 16 of iOS 10's IMX247 table: sensor mode 7, the front-end scaler makes 2048x1536 of the whole picture. */
++        p->cfg_idx = 7;
++        p->use_fes = 1;
++        p->fes_crop_w = 4032; p->fes_crop_h = 3024;
++        p->fes_out_w = 2048; p->fes_out_h = 1536;
++        p->sc_crop_w = 2048; p->sc_crop_h = 1536;
++        return;
++    }
++    uint32_t mode = (ch == 0 && is_16x9) ? cam_setting(0) : 0;
++    if (mode == 8 || mode == 3) {
++        /* iOS 10's IMX247 table (H6ISP.mediacapture): modes 3 and 8 read 4096x2304 and the front-end scaler makes 2304x1296;
++         * its N71 AVCaptureSession.plist uses that for 1080p30 and 720p30. Mode 4 is a slow-motion mode that sees only the
++         * middle half of the picture (measured on a 6s), mode 5 is the other, binned slow-motion mode. */
++        p->cfg_idx = mode;
++        p->use_fes = 1;
++        p->fes_crop_w = 4096; p->fes_crop_h = 2304;
++        p->fes_out_w = 2304; p->fes_out_h = 1296;
++        p->sc_crop_w = 2304; p->sc_crop_h = 1296;
++        return;
++    }
+     if (ch == 0) {
+-        if (is_16x9 && out_w <= 1280) {
++        if (is_16x9 && (out_w <= 1280 || mode == 5)) {
+             /* Proven live in M1 */
+             p->cfg_idx = 5;
+             p->use_fes = 1;
+@@ -1187,8 +1222,8 @@
+         if (p_kFigCaptureStreamMetadata_CurrentFocusPosition && !st->channel && st->focus_position >= 0)
+             dict_set_i32(m, *p_kFigCaptureStreamMetadata_CurrentFocusPosition, st->focus_position);
+         CFStringRef kAE = p_CFStringCreateWithCString(NULL, "AELimitsReached", kCFStringEncodingUTF8);
+-        if (p_kFigCaptureStreamMetadata_AFStatus)
+-            dict_set_i32(m, *p_kFigCaptureStreamMetadata_AFStatus, st->focus_frames ? 2 : 4);
++        CFStringRef kAF = p_CFStringCreateWithCString(NULL, "AFStatus", kCFStringEncodingUTF8);
++        if (kAF) { dict_set_i32(m, kAF, st->focus_frames ? 2 : 4); p_CFRelease(kAF); }
+         if (kAE) { dict_set_i32(m, kAE, 0); p_CFRelease(kAE); }
+     }
+     if (p_kFigCaptureStreamMetadata_ExposureTime)
+@@ -1325,7 +1360,7 @@
+     return 1;
+ }
+ 
+-static int h6_is_6s(void) {
++__attribute__((unused)) static int h6_is_6s(void) {
+     static int cached = -1;                 /* -1 = not yet probed */
+     if (cached >= 0) return cached;
+     extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
+@@ -1347,10 +1382,10 @@
+ }
+ 
+ static int rear_needs_rotate180(void) {
+-    return !h6_is_6s();                     /* rear module mounted the other way on the 6s family */
++    return 0;                               /* this build is only installed on the 6s */
+ }
+ 
+-static int start_sweep(H6Stream *st) {
++__attribute__((unused)) static int start_sweep(H6Stream *st) {
+     struct { uint32_t reserved, opcode, channel; } focus = {0, 0x0407, 0};
+     pthread_mutex_lock(&st->dev->isp_lock);
+     int err = isp_send_cmd(st->dev->conn, &focus, sizeof(focus), "OneShotAF");
+@@ -1435,9 +1470,12 @@
+               (long)p_CMBufferQueueGetBufferCount(st->preview_queue), st->still_pending);
+     }
+ 
+-    if (result == 0 && slot->pb && st->active_fmt_desc) {
++    int64_t now_ns = p_FigHostTimeToNanoseconds(mach_absolute_time());
++    int publish = st->still_pending || now_ns - st->last_pub_ns >= 28000000;
++    if (publish) st->last_pub_ns = now_ns;
++    if (publish && result == 0 && slot->pb && st->active_fmt_desc) {
+         H6BufferSlot *preview = slot;
+-        if (st->out_w == 4032) {
++        if (st->out_w != st->preview_w) {
+             if (st->rear_target && st->ae_enabled && !st->ae_locked &&
+                 !st->still_pending && st->frame_count % 10 == 0 &&
+                 slot->surf && !p_IOSurfaceLock(slot->surf, 1, NULL)) {
+@@ -1503,19 +1541,20 @@
+             CMSampleBufferRef still_sbuf = NULL;
+             CVPixelBufferRef photo_pb = NULL;
+             CMVideoFormatDescriptionRef photo_desc = NULL;
+-            if (st->out_w == 4032) {
++            if (st->out_w != st->preview_w) {
++                uint32_t pw = st->out_w == 4032 ? 3264 : st->out_w, ph = st->out_w == 4032 ? 2448 : st->out_h;
+                 CFMutableDictionaryRef attrs = dict_create();
+                 CFMutableDictionaryRef props = dict_create();
+                 p_CFDictionarySetValue(attrs, *p_kCVPixelBufferIOSurfacePropertiesKey, props);
+-                OSStatus alloc = p_CVPixelBufferCreate(NULL, 3264, 2448, 0x42475241, attrs, &photo_pb);
++                OSStatus alloc = p_CVPixelBufferCreate(NULL, pw, ph, 0x42475241, attrs, &photo_pb);
+                 p_CFRelease(props);
+                 p_CFRelease(attrs);
+                 IOSurfaceRef target = photo_pb ? p_CVPixelBufferGetIOSurface(photo_pb) : NULL;
+                 if (target) {
+-                    convert_nv12_to_bgra(slot->surf, target, 3264, 2448, 4032, 3024, rear_needs_rotate180());
++                    convert_nv12_to_bgra(slot->surf, target, pw, ph, st->out_w, st->out_h, rear_needs_rotate180());
+                     alloc = p_CMVideoFormatDescriptionCreateForImageBuffer(NULL, photo_pb, &photo_desc);
+                 }
+-                h6log("[h6isp] 3264x2448 still ready=%d err=%d\n", photo_desc != NULL, (int)alloc);
++                h6log("[h6isp] %ux%u still ready=%d err=%d\n", pw, ph, photo_desc != NULL, (int)alloc);
+             }
+             OSStatus err = p_CMSampleBufferCreateForImageBuffer(
+                 NULL, photo_desc ? photo_pb : out_pb, true, NULL, NULL,
+@@ -1610,11 +1649,12 @@
+     st->ae_locked = 0;
+     st->preview_w = out_w;
+     st->preview_h = out_h;
+-    bool photo = st->channel == 0 && out_w == 640 && out_h == 480;
++    uint32_t photo_mode = st->channel == 0 && out_w == 640 && out_h == 480 ? cam_setting(1) : 5;
++    bool photo = photo_mode != 5;
+     int slots = photo ? 4 : H6_NUM_SLOTS;
+     if (photo) {
+-        out_w = 4032;
+-        out_h = 3024;
++        out_w = photo_mode == 7 ? 4032 : 2048;
++        out_h = photo_mode == 7 ? 3024 : 1536;
+     }
+     st->out_w      = out_w;
+     st->out_h      = out_h;
+@@ -1863,8 +1903,8 @@
+         }
+         if (st->channel == 0) {
+             struct __attribute__((packed)) { uint32_t r; uint16_t op, pad; uint32_t ch; uint8_t en, mode; uint16_t pad2; }
+-                c840f = {0, 0x840f, 0, 0, 0, 0, 0};
+-            isp_send_cmd(dev->conn, &c840f, sizeof(c840f), "DisableCAF");
++                c840f = {0, 0x840f, 0, 0, 1, 0, 0};
++            isp_send_cmd(dev->conn, &c840f, sizeof(c840f), "EnableCAF");
+         }
+         torch_apply_locked(st);
+     }
+@@ -2355,20 +2395,15 @@
+ 
+     if (key_eq(key, p_kFigCaptureStreamProperty_AutoFocusNow)) {
+         if (st->channel == 0 && st->dev) {
+-            pthread_mutex_lock(&st->lock);
+-            int err = 0;
+-            if (st->running) {
+-                /* Merge automatic requests while the lens is moving.
+-                 * A new focus window can interrupt an active sweep. */
+-                if ((!st->focus_frames && !st->settle_frames) || st->focus_window_changed) {
+-                    h6log("[h6isp] AF request frame=%u window=%d\n",
+-                          st->frame_count, st->focus_window_changed);
+-                    err = start_sweep(st);
+-                }
+-                st->focus_window_changed = false;
++            /* As in Skeuse's iOS 7 plug-in: the ISP focuses continuously by itself. iOS 7 asks again about every second, also
++             * when nothing has changed, and a full sweep each time (the iOS 6 plug-in's way) makes the picture pump. */
++            pthread_mutex_lock(&st->dev->isp_lock);
++            if (st->dev->isp_opened && st->dev->conn && st->running) {
++                struct __attribute__((packed)) { uint32_t r; uint16_t op, pad; uint32_t ch; uint8_t en, mode; uint16_t pad2; }
++                    c840f = {0, 0x840f, 0, 0, 1, 0, 0};
++                isp_send_cmd(st->dev->conn, &c840f, sizeof(c840f), "AutoFocusNow(CAF)");
+             }
+-            pthread_mutex_unlock(&st->lock);
+-            return err;
++            pthread_mutex_unlock(&st->dev->isp_lock);
+         }
+         if (p_kFigCaptureStreamNotification_AFOperationCompleted) {
+             p_CMNotificationCenterPostNotification(
+@@ -2440,7 +2475,7 @@
+     static const FmtSpec kBackFormats[5] = {
+         {  640,  480, PIXFMT_420V,  1, 30 },
+         {  960,  540, PIXFMT_420V,  1, 30 },
+-        { 1280,  720, PIXFMT_420V,  1, 30 },
++        { 1280,  720, PIXFMT_420V,  1, 120 }, /* iOS 7's Camera needs a 720p format that covers its slow-motion rate */
+         { 1920, 1080, PIXFMT_420V,  1, 30 },
+         { 3264, 2448, PIXFMT_420F, 15, 20 }, /* AVCaptureSessionPresetPhoto */
+     };
+@@ -2448,7 +2483,7 @@
+         {  640,  480, PIXFMT_420V,  1, 30 },
+         {  352,  288, PIXFMT_420V,  1, 30 },
+         {  960,  540, PIXFMT_420V,  1, 30 },
+-        { 1280,  720, PIXFMT_420V,  1, 30 },
++        { 1280,  720, PIXFMT_420V,  1, 120 }, /* iOS 7's Camera needs a 720p format that covers its slow-motion rate */
+         { 1280,  960, PIXFMT_420F, 15, 30 }, /* AVCaptureSessionPresetPhoto */
+     };
+     const FmtSpec *specs = (channel == 0) ? kBackFormats : kFrontFormats;

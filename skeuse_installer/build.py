@@ -43,7 +43,6 @@ ROOT_TAR = os.path.join(FLASH_OUT, "root.tar")
 DATA_TAR = os.path.join(FLASH_OUT, "data.tar")
 BUILD_REV = "4-" + RELEASE
 REV_FILE = OUT_IPSW + ".rev"
-REV_FILE_7 = OUT_IPSW_7 + ".rev"
 
 
 def kernel_im4p(dev, board):
@@ -120,11 +119,34 @@ def find_built_ipsw(dev=None):
         return None
 
 
-def find_built_ipsw_7():
-    if not (os.path.exists(OUT_IPSW_7) and os.path.getsize(OUT_IPSW_7) > 1 << 30 and os.path.exists(DATA_TAR_7)):
+def out_ipsw_7(dev=None):
+    dev = dev or devices.current()
+    return OUT_IPSW_7 if dev is devices.SE else os.path.join(core.IPSW_DIR, f"SkeuSE_iPhone{dev.key}_iOS7_14D27.ipsw")
+
+
+def data_tar_7(dev=None):
+    dev = dev or devices.current()
+    return DATA_TAR_7 if dev is devices.SE else os.path.join(WORK, f"ios7_data.{dev.key}.tar")
+
+
+def build_rev_7(dev=None):
+    dev = dev or devices.current()
+    if dev is devices.SE:
+        return BUILD_REV
+    h = hashlib.sha1()   # the 6s step lives in this app: a change to it must rebuild the image
+    for name in sorted(os.listdir(devices.IOS7_6S)):
+        path = os.path.join(devices.IOS7_6S, name)
+        if os.path.isfile(path) and not name.startswith("."):
+            h.update(name.encode() + b"\0" + open(path, "rb").read())
+    return f"{BUILD_REV}-{dev.key}-{h.hexdigest()[:12]}"
+
+
+def find_built_ipsw_7(dev=None):
+    out = out_ipsw_7(dev)
+    if not (os.path.exists(out) and os.path.getsize(out) > 1 << 30 and os.path.exists(data_tar_7(dev))):
         return None
     try:
-        return OUT_IPSW_7 if open(REV_FILE_7).read().strip() == BUILD_REV else None
+        return out if open(out + ".rev").read().strip() == build_rev_7(dev) else None
     except OSError:
         return None
 
@@ -531,43 +553,66 @@ def _port_kernel_n69u(delta_n69, kc_n69, kc_n69u, out_delta, log, cancel):
                 pass
 
 
-def build_ios7(ipsw10, ipsw7, log, step, cancel, progress=None):
+def build_ios7(ipsw10, ipsw7, log, step, cancel, progress=None, ipsw10_overlay=None, dev=None):
+    """ipsw10: the phone's own 10.2.1 IPSW. ipsw10_overlay: the SE's 10.2.1 IPSW (the overlay's base); the same file on an SE."""
+    dev = dev or devices.current()
+    if not dev.ios7:
+        raise StepError(f"iOS 7.1.2 is not available for the {dev.name}.")
     ok, why = can_build()
     if not ok:
         raise StepError(why)
     os.makedirs(WORK, exist_ok=True)
     step("Download Skeuse")
     files = fetch_release(log, progress, cancel, ios7=True)
+    deltas = {} if dev is devices.SE else {b: devices.kernel_delta_7(dev, b) for b in dev.boards}
     step("Unpacking iOS 7.1.2")
     if not os.path.exists(STOCK_DMG_7):
         _extract_stock_rootfs(ipsw7, log, keys_file=KEYS_FILE_7, dest_dmg=STOCK_DMG_7, label="iOS 7.1.2")
-    kc_stock = _ios10_parts(ipsw10, log, devices.SE)   # iOS 7 is SE-only
+    kc_stock = _stock_kernels(ipsw10, dev, log)
+    _os_dmg_to(ipsw10_overlay or ipsw10, IOS10_DMG, log, "iOS 10.2.1 (iPhone SE)")
+    dev_dmg = None
+    if dev is not devices.SE:
+        dev_dmg = _os_dmg_to(ipsw10, os.path.join(WORK, f"ios10_os.{dev.key}.dmg"), log, f"iOS 10.2.1 ({dev.short})")
     stock_owners = os.path.join(WORK, "ios7_owners.json")
     try:
         if not PURE:
             _attach(STOCK_DMG_7, MNT7, True, log)
             _attach(IOS10_DMG, MNT10, False, log)
+            if dev_dmg:
+                _attach(dev_dmg, MNT10_DEV, False, log)
         else:
             _unpack(STOCK_DMG_7, MNT7, stock_owners, log, cancel)
             _unpack(IOS10_DMG, MNT10, None, log, cancel)
+            if dev_dmg:
+                _unpack(dev_dmg, MNT10_DEV, None, log, cancel)
         step("Packaging the Skeuse system")
         owners = os.path.join(WORK, "owners_ios7.json")
         p = Proc([sys.executable, os.path.join(R, "tools", "overlay.py"), "apply", "--overlay", files["overlay_ios7"], "--ios6", MNT7,
                   "--ios10", MNT10, "--stage", STAGE_7, "--owners", owners], env=env(), on_line=log, cancel=cancel)
         if p.wait(timeout=3600) != 0:
             raise StepError("Applying the Skeuse iOS 7 files failed.\n" + "\n".join(p.lines[-4:]))
+        marker = os.path.join(STAGE_7, ".file")   # mode 000 on iOS: the packager can't read it unless it runs as root
+        if os.path.isfile(marker):
+            os.chmod(marker, 0o600)               # only the staged copy; the image gets the mode in owners.json
+        if dev is not devices.SE:
+            step(f"Adding the {dev.short} hardware files")
+            p = Proc([sys.executable, os.path.join(devices.IOS7_6S, "port_rootfs.py"), "--tools", os.path.join(R, "tools"),
+                      "--stage", STAGE_7, "--ios10", MNT10_DEV, "--owners", owners], cwd=R, env=env(), on_line=log, cancel=cancel)
+            if p.wait(timeout=3600) != 0:
+                raise StepError(f"Adding the {dev.short} hardware files failed.\n" + "\n".join(p.lines[-4:]))
         p = Proc([sys.executable, os.path.join(R, "tools", "build_flash_image.py"), "--no-jb", "--staging", STAGE_7, "--owners", owners,
                   "--stock-mount", MNT7] + (["--stock-owners", stock_owners] if PURE else []),
                  cwd=R, env=env(), on_line=log, cancel=cancel)
         if p.wait(timeout=3600) != 0:
             raise StepError("Packaging the iOS 7 system files failed.\n" + "\n".join(p.lines[-4:]))
-        shutil.copyfile(os.path.join(R, "work", "flash", "data.tar"), DATA_TAR_7)
+        shutil.copyfile(os.path.join(R, "work", "flash", "data.tar"), data_tar_7(dev))
     finally:
         if not PURE:
             _detach(MNT7)
             _detach(MNT10)
+            _detach(MNT10_DEV)
         else:
-            for d in (MNT7, MNT10):
+            for d in (MNT7, MNT10, MNT10_DEV):
                 shutil.rmtree(d, ignore_errors=True)
                 try:
                     os.remove(d + ".done")
@@ -575,27 +620,37 @@ def build_ios7(ipsw10, ipsw7, log, step, cancel, progress=None):
                     pass
     shutil.rmtree(STAGE_7, ignore_errors=True)
     step("Packaging the kernel (AMFI + camera + sign-in fix)")
-    _kernel_im4p(files["kernel_ios7"], kc_stock["n69ap"], KERNEL_IM4P_7, log, cancel)
-    kern_args = ["--kernel-im4p", KERNEL_IM4P_7]
-    if "n69uap" in kc_stock:
-        delta_7u = files.get("kernel_ios7_n69u")
-        if not delta_7u:
-            ported = os.path.join(WORK, "skeuse-kernel-ios7-n69u.delta")
-            if _port_kernel_n69u(files["kernel_ios7"], kc_stock["n69ap"], kc_stock["n69uap"], ported, log, cancel):
-                delta_7u = ported
-            else:
-                log("Note: could not port the iOS 7 kernel to n69uap; n69u SE boards need a release with kernel_ios7_n69u.")
-        if delta_7u:
-            _kernel_im4p(delta_7u, kc_stock["n69uap"], KERNEL_IM4P_7_U, log, cancel)
-            kern_args += ["--kernel-n69u-im4p", KERNEL_IM4P_7_U]
+    if dev is devices.SE:
+        _kernel_im4p(files["kernel_ios7"], kc_stock["n69ap"], KERNEL_IM4P_7, log, cancel)
+        kern_args = ["--kernel-im4p", KERNEL_IM4P_7]
+        if "n69uap" in kc_stock:
+            delta_7u = files.get("kernel_ios7_n69u")
+            if not delta_7u:
+                ported = os.path.join(WORK, "skeuse-kernel-ios7-n69u.delta")
+                if _port_kernel_n69u(files["kernel_ios7"], kc_stock["n69ap"], kc_stock["n69uap"], ported, log, cancel):
+                    delta_7u = ported
+                else:
+                    log("Note: could not port the iOS 7 kernel to n69uap; n69u SE boards need a release with kernel_ios7_n69u.")
+            if delta_7u:
+                _kernel_im4p(delta_7u, kc_stock["n69uap"], KERNEL_IM4P_7_U, log, cancel)
+                kern_args += ["--kernel-n69u-im4p", KERNEL_IM4P_7_U]
+    else:
+        kern_args = []
+        for board in dev.boards:
+            if board not in kc_stock:
+                continue
+            im4p = os.path.join(WORK, "kernelcache.skeuse.ios7." + dev.board_short(board))
+            _kernel_im4p(deltas[board], kc_stock[board], im4p, log, cancel)
+            kern_args += ["--kernel", f"{board}={im4p}"]
+    out = out_ipsw_7(dev)
     step("Building the iOS 7 disk image (this is the long one)")
     p = Proc([sys.executable, os.path.join(R, "tools", "build_skeuse_ipsw.py"), "--stock-ipsw", ipsw10,
-              "--out", OUT_IPSW_7] + kern_args, cwd=R, env=env(), on_line=log, cancel=cancel)
-    if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(OUT_IPSW_7):
+              "--out", out] + kern_args, cwd=R, env=env(), on_line=log, cancel=cancel)
+    if p.wait(timeout=4 * 3600) != 0 or not os.path.exists(out):
         raise StepError("Building the Skeuse iOS 7 IPSW failed.\n" + "\n".join(p.lines[-4:]))
-    open(REV_FILE_7, "w").write(BUILD_REV)
+    open(out + ".rev", "w").write(build_rev_7(dev))
     try:
         os.remove(os.path.join(R, "work", "flash", "root.tar"))
     except OSError:
         pass
-    return OUT_IPSW_7
+    return out

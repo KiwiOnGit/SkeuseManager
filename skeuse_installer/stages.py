@@ -32,11 +32,12 @@ BUILD_SUBS_7 = [("Download Skeuse", "Download Skeuse"), ("Unpacking iOS 7.1.2", 
                 ("Building the iOS 7 disk image (this is the long one)", "Build the disk image")]
 
 
-def build_subs(dev):
+def build_subs(dev, ios7=False):
+    subs = BUILD_SUBS_7 if ios7 else BUILD_SUBS
     if not dev.hw_step:
-        return BUILD_SUBS
+        return subs
     hw = f"Adding the {dev.short} hardware files"
-    return BUILD_SUBS[:3] + [(hw, f"Add the {dev.short} hardware files")] + BUILD_SUBS[3:]
+    return subs[:3] + [(hw, f"Add the {dev.short} hardware files")] + subs[3:]
 SAVE_SUBS = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_copy", "Copy activation files"), ("rd_back", "Restart iOS 15.8.8")]
 FINISH_SUBS = [("wait", "Wait for Skeuse"), ("records", "Apply activation"), ("restart", "Restart"),
                ("boot", "Start the phone"), ("apps", "Veteris"), ("ssh", "Secure SSH")]
@@ -83,6 +84,9 @@ EXPERIMENTAL_NOTES = {
     "6s": "iOS 6.1.4 has been tested on the Samsung A9 model (N71AP). The TSMC model (N71mAP) is untested.",
     "6splus": "iOS 6.1.4 has been tested on the Samsung A9 model (N66AP). The TSMC model (N66mAP) is untested.",
 }
+
+IOS7_6S_NOTE = ("iOS 7.1.2 on the iPhone 6s is experimental and has only been tested on one phone. The passcode and Touch ID don't work. "
+                "If it doesn't boot, you have to restore the phone.")
 
 ACTIVATION_INFO = [
     ("Activation", "activation",
@@ -145,17 +149,17 @@ def step_prep(c):
     def prep_subs():
         return [x for x in PREP_SUBS if not ((ios7 or mode == "hack") and x[0] == "ipsw15") and not (ios7 and x[0] == "ipsw6")
                 and not (not ios7 and x[0] == "ipsw7")
-                and not (x[0] == "ipsw10se" and (ios7 or c.dev is devices.SE))]
+                and not (x[0] == "ipsw10se" and c.dev is devices.SE)]
     c.subs(prep_subs())
     c.sub("libs")
     if not toolchain.libs_ready():
         toolchain.install_libs(c.log, c.cancel)
     # Which phone: needs pymobiledevice3 (just installed) for a phone in normal mode; DFU/Recovery works without it.
     c.dev = devices.detect_and_select(c.state, c.log)
-    if ios7 and c.dev is not devices.SE:
-        raise StepError(f"iOS 7.1.2 is only supported on iPhone SE (detected {c.dev.name}).")
+    if ios7 and not c.dev.ios7:
+        raise StepError(f"iOS 7.1.2 is not available for the {c.dev.name}.")
     if c.dev.experimental:
-        note = EXPERIMENTAL_NOTES.get(c.dev.key, "")
+        note = IOS7_6S_NOTE if ios7 else EXPERIMENTAL_NOTES.get(c.dev.key, "")
         if not c.ui.confirm(f"Set up {c.dev.name}",
                             (note + " " if note else "") +
                             "Cellular doesn't work.\n\n"
@@ -173,7 +177,7 @@ def step_prep(c):
     c.ipsw1033 = toolchain.ensure_ipsw(toolchain.fw("1033", c.dev), _dl_progress(c, "iOS 10.3.3"), c.cancel)
     c.sub("ipsw10")
     c.ipsw10 = toolchain.ensure_ipsw(toolchain.fw("10", c.dev), _dl_progress(c, "iOS 10.2.1"), c.cancel)
-    if not ios7 and c.dev is not devices.SE:
+    if c.dev is not devices.SE:
         c.sub("ipsw10se")
         c.ipsw10_overlay = toolchain.ensure_ipsw(toolchain.fw("overlay10"), _dl_progress(c, "iOS 10.2.1 (iPhone SE)"), c.cancel)
     if ios7:
@@ -281,7 +285,7 @@ def step_build(c):
     if ready:
         c.skeuse_ipsw = ready
         return
-    if ios7 and os.path.exists(IOS7_IPSW) and os.path.exists(IOS7_DATA):
+    if ios7 and c.dev is devices.SE and os.path.exists(IOS7_IPSW) and os.path.exists(IOS7_DATA):
         c.skeuse_ipsw = IOS7_IPSW
         c.log("Using the locally built iOS 7 IPSW.")
         return
@@ -294,9 +298,10 @@ def step_build(c):
             raise StepError(why)
         c.skeuse_ipsw = path
         return
-    c.subs(BUILD_SUBS_7 if ios7 else build_subs(c.dev))
+    c.subs(build_subs(c.dev, ios7))
     if ios7:
-        c.skeuse_ipsw = build.build_ios7(c.ipsw10, c.ipsw7, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"))
+        c.skeuse_ipsw = build.build_ios7(c.ipsw10, c.ipsw7, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"),
+                                         ipsw10_overlay=c.ipsw10_overlay, dev=c.dev)
     else:
         c.skeuse_ipsw = build.build(c.ipsw10, c.ipsw6, c.log, c.sub, c.cancel, _dl_progress(c, "Skeuse"),
                                     ipsw10_overlay=c.ipsw10_overlay, dev=c.dev)
@@ -317,12 +322,12 @@ def step_ios1033(c):
 def step_ios6(c):
     _ensure_tools(c)
     ios7 = is_ios7(c.state)
-    c.skeuse_ipsw = c.skeuse_ipsw or (build.find_built_ipsw_7() or IOS7_IPSW if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
+    c.skeuse_ipsw = c.skeuse_ipsw or (build.find_built_ipsw_7() or (IOS7_IPSW if c.dev is devices.SE else build.out_ipsw_7(c.dev)) if ios7 else build.find_built_ipsw()) or c.state.get("skeuse_ipsw")
     if not c.skeuse_ipsw or not os.path.exists(c.skeuse_ipsw):
         raise StepError("The Skeuse IPSW is missing. Run the build step again.")
     c.state.set("skeuse_ipsw", c.skeuse_ipsw)
     c.ui.headline("Installing iOS 7" if ios7 else "Installing iOS 6", "Keep the phone connected.")
-    data_tar = (build.DATA_TAR_7 if os.path.exists(build.DATA_TAR_7) else IOS7_DATA) if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
+    data_tar = (build.data_tar_7(c.dev) if c.dev is not devices.SE or os.path.exists(build.DATA_TAR_7) else IOS7_DATA) if ios7 else os.path.join(core.REPO, "work", "flash", "data.tar")
     if not os.path.exists(data_tar):
         raise StepError("work/flash/data.tar is missing. Run the build step again.")
     r = restore.Restorer(c)
