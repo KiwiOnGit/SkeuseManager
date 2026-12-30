@@ -25,7 +25,21 @@ On the iPhone 6s, iOS 6.1.4 has been tested on the Samsung A9 model (`N71AP`). T
 
 It uses your system Python if it has Tk; otherwise it fetches a private one. You need one of the phones listed above, a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
 
-Prefer a terminal? `./skeuse` opens a menu with the same steps and shows what each tool prints as it runs. `./skeuse --help` lists the commands (`boot`, `update`, `install`, `check`, `report`, `doctor`). It needs no Tk. The experimental iOS 7 install is only in the window.
+### Terminal
+
+```bash
+./skeuse            # a menu: start, update, install, check, report, doctor
+./skeuse install    # or run one command directly
+./skeuse boot       # start an installed phone
+./skeuse update     # update Skeuse, keeping your data
+./skeuse check      # check the phone's device key
+./skeuse report     # save a debug report
+./skeuse doctor     # check this computer
+```
+
+`./skeuse` does the same steps as the window and needs no Tk (it uses your system Python 3.9–3.13, or fetches a private one like `launch.sh`). The tools' own output scrolls past as it arrives; the tool's progress (for example `  │ Uploading [=====>     ]  44%`) sits above a bar for the whole install. Ctrl-C asks the running step to stop safely (press it twice to force), and the progress is saved in the same place as the window, so running the same command again carries on where it stopped.
+
+`--phone se|6s|6splus` picks the phone when it isn't connected or wasn't used last (default: the connected phone, or the one used last). The experimental iOS 7 install is only in the window.
 
 ![Settings](docs/settings.png)
 
