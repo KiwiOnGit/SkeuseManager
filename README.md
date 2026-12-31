@@ -38,14 +38,14 @@ Use macOS for the full 6s build. The Skeuse release includes `tools/port_rootfs_
 ### iOS 7.1.2 on the iPhone 6s (tested on one phone)
 
 Turn on **Settings → Enable beta images** to see the card, or build without a phone: `SKEUSE_DEVICE=6s SKEUSE_IOS=7 python3 skeuse_installer.py --build-only`.
-**Experimental.** Made with the help of Claude Code and tested on one iPhone 6s (`n71`), December 29, 2026:
+**Experimental.** Made with the help of Claude Code and tested on one iPhone 6s (`n71`), December 29 and 30, 2026:
 
-- **Works:** setup, screen, touch, rotation, compass, Wi-Fi, sound, vibration (Taptic Engine), lock and wake, about 25 minutes of sleep, front and rear camera. Bluetooth turns on and finds devices.
+- **Works:** setup, screen, touch, rotation, compass, Wi-Fi, sound, vibration (Taptic Engine), battery level, lock and wake, about 25 minutes of sleep, front and rear camera. Bluetooth turns on and finds devices.
 - **Doesn't work:** cellular, passcode (you can set one, but the lock screen ignores it), Touch ID.
 - **Limits:** photos are grainy, because they are enlarged from 640x480. Videos are very large (about 5 GB a minute), because Skeuse's encoder doesn't compress.
-- **Not tested:** Bluetooth pairing and audio, flash, microphone, headphones, and the `n71m` board.
+- **Not tested:** the warning and shutdown when the battery is empty, Bluetooth pairing and audio, flash, microphone, headphones, and the `n71m` board.
 
-That phone was installed with an earlier version and got the later fixes from a ramdisk. A new install has them from the start, but an image built that way hasn't been installed on a phone yet.
+That phone was installed with an earlier version and got the later fixes from a ramdisk. A new install has them from the start: a fresh install on the same phone on December 31, 2026 finished without errors, and the phone started and activated.
 
 The Skeuse release has no 6s files for iOS 7, so they are in `skeuse_installer/ios7_6s/`:
 
@@ -54,8 +54,9 @@ The Skeuse release has no 6s files for iOS 7, so they are in `skeuse_installer/i
 - `skeuse_align7.dylib`: gives the A9 graphics driver an aligned copy of pictures it would otherwise abort on. The method is from Pavel Bibichenko's iOS 6 version (`skeuse_iosurface_align.c` in Skeuse).
 - `skeuse_zoom7.dylib`: iOS 7.1.2 has no 375x667 screen, so the phone reports 320x568 and the display hardware enlarges the picture. The method is from yourlifesick233's iOS 6 version ([Skeuse #21](https://github.com/KiwiOnGit/Skeuse/pull/21)). An external display is reported as 640x1136 too.
 - `skeuse_vibe7.dylib`: plays iOS 7's vibration patterns on the 6s's Taptic Engine. How the engine is driven is from yourlifesick233's iOS 6 version ([Skeuse #21](https://github.com/KiwiOnGit/Skeuse/pull/21)). `/private/var/mobile/Media/skeuse_vibe.txt` can set the strength, from 0 to 0.73 (0.5 without the file).
+- `skeuse_batt7`: reads the battery level through the iOS 10 kernel. iOS 7's own reader times out there and leaves the level at 100% until the phone turns off, so the installer removes it.
 - `H6ISP.mediacapture`: Skeuse's iOS 6 camera plug-in with `h6isp_ios7_6s.patch`. The iOS 7 one records 16:9 video with a slow-motion sensor mode that sees only the middle half of the picture; this one uses the mode iOS 10 uses for normal video. It also doesn't turn the rear camera's picture 180° like on the SE. Its full-resolution photo mode is off: with it on, the preview had green lines and the phone froze.
-- `build.sh`: rebuilds the three libraries and the camera plug-in.
+- `build.sh`: rebuilds the three libraries, the battery program (after testing it on the Mac) and the camera plug-in.
 
 ### Building for iPhone 6s Plus
 

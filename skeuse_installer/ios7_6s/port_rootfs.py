@@ -18,7 +18,10 @@ patch offsets, artwork and Substrate tweaks are iOS 6's. This takes the parts th
     skeuse_align7.dylib copies pictures that don't start on 16 bytes, which the A9 driver refuses by aborting backboardd.
   - vibration: iOS 7 looks for a "vibrator" device; the 6s has the Taptic Engine on an audio amplifier. skeuse_vibe7.dylib in
     mediaserverd plays the patterns there; MobileGestalt says the phone can vibrate.
-  - battery: sandboxd can't start on the iOS 10 kernel and is restarted every 10 seconds. Skeuse's prepare_se_rootfs_7.sh turns
+  - battery level: iOS 7's reader (AppleHDQGasGauge.plugin) drives the gauge chip through a serial port and times out on the
+    iOS 10 kernel, so the phone shows 100% until it turns off. The skeuse_batt7 daemon asks the kernel instead, as iOS 10 does.
+    The two must not run together, so the plug-in is removed.
+  - battery drain: sandboxd can't start on the iOS 10 kernel and is restarted every 10 seconds. Skeuse's prepare_se_rootfs_7.sh turns
     it off, the v1.3.1 overlay still has it.
   - camera: Skeuse's iOS 6 plug-in with h6isp_ios7_6s.patch (normal video mode, no 180 degree turn of the rear camera).
 
@@ -27,6 +30,7 @@ import argparse
 import os
 import plistlib
 import re
+import shutil
 import stat
 import sys
 
@@ -38,6 +42,9 @@ CAMERA = "System/Library/MediaCapture/H6ISP.mediacapture"
 ZOOM = "usr/lib/skeuse_zoom7.dylib"
 ALIGN = "usr/lib/skeuse_align7.dylib"
 VIBE = "usr/lib/skeuse_vibe7.dylib"
+BATT = "usr/libexec/skeuse_batt7"
+BATT_JOB = "System/Library/LaunchDaemons/com.skeuse.batt7.plist"
+GAUGE_PLUGIN = "System/Library/UserEventPlugins/AppleHDQGasGauge.plugin"
 MEDIASERVERD = "System/Library/LaunchDaemons/com.apple.mediaserverd.plist"
 # parts of iOS 10's GPU software that Skeuse's iOS 6 overlay installs and the v1.3.1 iOS 7 overlay leaves out: (folder, path pattern)
 GPU_FILES = [
@@ -150,10 +157,16 @@ def main():
             data = insert_libs(f.read(), libs)
         with open(p.s(job), "wb") as f:
             f.write(data)
-    print("camera, display scaling and vibration installed")
+    p.copy(os.path.join(HERE, "skeuse_batt7"), BATT, 0o755)
+    p.copy(os.path.join(HERE, "com.skeuse.batt7.plist"), BATT_JOB)
+    if os.path.lexists(p.s(GAUGE_PLUGIN)):
+        shutil.rmtree(p.s(GAUGE_PLUGIN))
+    for rel in [r for r in p.owners if r == GAUGE_PLUGIN or r.startswith(GAUGE_PLUGIN + "/")]:
+        del p.owners[rel]
+    print("camera, display scaling, vibration and battery level installed")
 
     import json
-    for rel in (CAMERA, ZOOM, ALIGN, VIBE):
+    for rel in (CAMERA, ZOOM, ALIGN, VIBE, BATT, BATT_JOB):
         assert stat.S_ISREG(p.owners[rel][3])
     with open(a.owners + ".tmp", "w") as f:
         json.dump(p.owners, f)
