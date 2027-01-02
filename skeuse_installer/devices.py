@@ -1,5 +1,5 @@
 # Skeuse Manager - the phones Skeuse Manager knows: firmware, boards and kernel patches for each.
-# iOS 6.1.4 runs on the SE, the 6s and the 6s Plus. iOS 7.1.2 is SE-only. The 6s kernel deltas are
+# iOS 6.1.4 runs on the SE, the 6s and the 6s Plus. iOS 7.1.2 runs on the SE and, experimentally, on the 6s. The 6s kernel deltas are
 # ported from the SE's (Skeuse tools/port_kernel_n71.py) and come with the Skeuse release as kernel_n71 / kernel_n71m.
 # The 6s Plus kernelcaches (n66 / n66m) differ from the 6s's only in __PRELINK_INFO, so the same deltas patch them.
 # Releases made before that lack them; then they are read from disk (SKEUSE_6S_DELTAS) and checked against a sha256.
@@ -50,7 +50,7 @@ S6P_IPSW15 = dict(
 
 class Device:
     def __init__(self, key, name, short, product_type, boards, ipsw10, ipsw1033, ipsw15, kernels, power_button,
-                 hw_step=None, experimental=False):
+                 hw_step=None, experimental=False, kernels7=None):
         self.key, self.name, self.short, self.product_type = key, name, short, product_type
         self.boards = boards            # {"n69ap": (cpid, bdid), ...}: DeviceClass in the BuildManifest
         self.ipsw10 = ipsw10            # the 10.2.1 IPSW the Skeuse IPSW is made from (SEP, iBoot, DeviceTree, kernel)
@@ -59,6 +59,11 @@ class Device:
         self.power_button = power_button  # "TOP" or "SIDE", for the DFU guide
         self.hw_step = hw_step          # Skeuse tool run on the staged rootfs for this phone's hardware, or None
         self.experimental = experimental
+        self.kernels7 = kernels7        # iOS 7.1.2: {board: (file in ios7_6s/, sha256)}; None on the SE (release files) and where it is unsupported
+
+    @property
+    def ios7(self):                     # can iOS 7.1.2 be built for this phone?
+        return self.key == "se" or bool(self.kernels7)
 
     def board_short(self, board):       # n69ap -> n69, n71map -> n71m: file names
         return board[:-2] if board.endswith("ap") else board
@@ -76,7 +81,10 @@ IPHONE6S = Device("6s", "iPhone 6s", "iPhone 6s", "iPhone8,1",
                   S6_IPSW10, S6_IPSW1033, S6_IPSW15,
                   {"n71ap": ("release", "kernel_n71", "skeuse-kernel-n71.delta", "69ec12de55ff0b8f72a352845867938c0e4943e585a545d0c70e220e410a3966"),
                    "n71map": ("release", "kernel_n71m", "skeuse-kernel-n71m.delta", "243ebfb806d519742fd4b076a17bed5860afa9dd4c3ca70d2c00bec8c102e693")},
-                  "SIDE", hw_step="port_rootfs_6s.py", experimental=True)
+                  "SIDE", hw_step="port_rootfs_6s.py", experimental=True,
+                  # the release's skeuse-kernel-ios7.delta put through its tools/port_kernel_n71.py, like kernel_n71 / kernel_n71m
+                  kernels7={"n71ap": ("skeuse-kernel-ios7-n71.delta", "a63bcc02ddbfbce19f247bc252899ee6e0b40085596295c8ae9c7c0c9d441251"),
+                            "n71map": ("skeuse-kernel-ios7-n71m.delta", "fdc96d2875701a65a15ed64446c88836cc9a154582cac9cf6fa1bbae16ac30f0")})
 # The 6s Plus kernelcaches (n66 / n66m) are byte-identical to the 6s's (n71 / n71m) except __PRELINK_INFO,
 # so the same Skeuse kernel deltas patch them.
 IPHONE6SPLUS = Device("6splus", "iPhone 6s Plus", "iPhone 6s Plus", "iPhone8,2",
@@ -143,6 +151,18 @@ def kernel_delta(dev, board, release_files):
                         f"Use a newer Skeuse release, or set SKEUSE_6S_DELTAS to the folder that holds {name}.")
     if core.hash_file(path, "sha256") != sha:
         raise StepError(f"The {dev.short} kernel patch {path} is not the expected file (checksum mismatch).")
+    return path
+
+
+IOS7_6S = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ios7_6s")   # 6s files the Skeuse release does not have
+
+
+def kernel_delta_7(dev, board):
+    """Path of the verified iOS 7 kernel delta for a phone other than the SE."""
+    name, sha = dev.kernels7[board]
+    path = os.path.join(IOS7_6S, name)
+    if not os.path.exists(path) or core.hash_file(path, "sha256") != sha:
+        raise StepError(f"The {dev.short} iOS 7 kernel patch {path} is missing or damaged. Download Skeuse Manager again.")
     return path
 
 
