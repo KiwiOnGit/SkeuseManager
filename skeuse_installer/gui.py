@@ -1,3 +1,4 @@
+# DEPRECATED: The Tk GUI is deprecated in favor of the terminal CLI (cli.py) and receives no further updates.
 # Skeuse Manager - the window. Standard-library Tk so it runs everywhere with no installs.
 import datetime
 import os

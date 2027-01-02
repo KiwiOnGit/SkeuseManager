@@ -464,11 +464,14 @@ class Terminal:
     def set_tool(self, pct, label=""):
         out.set_tool(pct, label)
 
+    def _ios_text(self, s):
+        return s.replace("iOS 6", "iOS 7") if self.state.get("ios") == "7" else s
+
     def _draw_overall(self):
         pct = self.overall.percent()
         text = self.bar_text
         if self.overall.step is not None and 0 <= self.overall.step < len(stages.STEPS) and text:
-            name = stages.STEPS[self.overall.step][1]
+            name = self._ios_text(stages.STEPS[self.overall.step][1])
             if name.lower() not in text.lower():
                 text = f"{name} · {text}"
         if pct is None:
@@ -486,8 +489,9 @@ class Terminal:
         self.bar_text = ""
         out.clear_status()
         if i < len(stages.STEPS):
-            self.flog(f"== step {i + 1}: {stages.STEPS[i][1]}")
-            heading(f"Step {i + 1} of {len(stages.STEPS)}: {stages.STEPS[i][1]}")
+            title = self._ios_text(stages.STEPS[i][1])
+            self.flog(f"== step {i + 1}: {title}")
+            heading(f"Step {i + 1} of {len(stages.STEPS)}: {title}")
         self._draw_overall()
 
     def headline(self, title, sub=""):
@@ -610,9 +614,11 @@ class Terminal:
         say()
 
     def finished(self):
-        ios = "7" if self.state.get("ios") == "7" else "6"
-        self._done(f"iOS {ios} is installed", "Finish the setup screens on the phone. Skeuse boots through your computer: "
-                   "after the phone has been powered off or restarted, run  ./skeuse boot")
+        ios7 = self.state.get("ios") == "7"
+        note = ("Finish the setup screens on the phone (experimental: it may sit on the activation screen). "
+                if ios7 else "Finish the setup screens on the phone. ")
+        self._done(f"iOS {'7' if ios7 else '6'} is installed",
+                   note + "Skeuse boots through your computer: after the phone has been powered off or restarted, run  ./skeuse boot")
 
     def finished_update(self, version, booted=True):
         self._done(f"Skeuse updated to {version}", "Your apps, data and settings were kept."
@@ -673,30 +679,90 @@ def reset_progress(state):
         state.set(k, 0 if k == "step" else False)
 
 
+def _pick_ios(ui, state, dev, requested=None):
+    beta = bool(state.get("beta_images", False))
+    if requested == "7":
+        if not beta:
+            warn("iOS 7.1.2 is a beta image. Enable Beta images in Settings first (./skeuse settings).")
+            return None
+        if dev is not devices.SE:
+            warn(f"iOS 7.1.2 beta is only supported on iPhone SE (selected: {dev.name}).")
+            return None
+        if not ui.confirm("iOS 7 is an experimental beta",
+                          "iOS 7.1.2 for iPhone SE is still experimental (GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, "
+                          "Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
+                          "Only continue if you are testing and okay with restoring your phone again.",
+                          "Continue", cancel_label="Back"):
+            return None
+        return "7"
+    if requested == "6":
+        return "6"
+    if beta and dev is devices.SE:
+        while True:
+            heading("Choose iOS version")
+            pick = choose([
+                ("iOS 6.1.4", "the classic look"),
+                ("iOS 7.1.2 (beta)", "experimental flat redesign for iPhone SE"),
+            ])
+            if pick is None:
+                return None
+            if pick == 0:
+                return "6"
+            if ui.confirm("iOS 7 is an experimental beta",
+                          "iOS 7.1.2 for iPhone SE is still experimental (GPU, Wi-Fi, Bluetooth, Camera, Maps, Weather, "
+                          "Safari & Wallpapers work; AirDrop transfers and YouTube in-page video are still WIP).\n\n"
+                          "Only continue if you are testing and okay with restoring your phone again.",
+                          "Continue", cancel_label="Back"):
+                return "7"
+    if beta and dev is not devices.SE:
+        say(f"  {GREY}Note: iOS 7.1.2 beta is only supported on iPhone SE; installing iOS 6.1.4 on {dev.short}.{RESET}")
+    return "6"
+
+
 def cmd_install(ui, state, args):
     dev = devices.current(state)
     owner = state.get("progress_device") or args.last_device
-    # Saved progress belongs to one phone and one iOS. The terminal installs iOS 6; iOS 7 stays in the window.
-    if state.get("ios") not in (None, "6") or (owner and owner != dev.key):
+    beta = bool(state.get("beta_images", False))
+    if owner and owner != dev.key:
         reset_progress(state)
-    state.set("ios", "6")
-    state.set("progress_device", dev.key)
+    if state.get("ios") == "7" and (not beta or dev is not devices.SE):
+        reset_progress(state)
+        state.set("ios", "6")
+    if getattr(args, "ios", None) == "7" and (not beta or dev is not devices.SE):
+        _pick_ios(ui, state, dev, requested="7")
+        return 1
     start = int(state.get("step", 0) or 0)
     start = start if 0 < start < len(stages.STEPS) else 0
-    heading(f"Install iOS 6 on your {dev.name}")
-    paragraph("Everything on the phone is erased. Back it up first. Allow about an hour and 15 GB of free space, stay "
-              "online, and keep the phone plugged in with a USB-A to Lightning cable.")
-    if start:
-        pick = choose([("Resume", f"at “{stages.STEPS[start][1]}”"), ("Start over", "from the first step")])
-    else:
-        pick = choose([("Start", ""), ("Cancel", "")])
-        if pick == 1:
-            return 0
-    if pick is None:
-        return 0
-    if start and pick == 1:
+    if start and getattr(args, "ios", None) and args.ios != (state.get("ios") or "6"):
         reset_progress(state)
         start = 0
+    cur_ios = state.get("ios") or "6"
+    if start:
+        heading(f"Install iOS {cur_ios} on your {dev.name}")
+        paragraph("Everything on the phone is erased. Back it up first. Allow about an hour and 15 GB of free space, stay "
+                  "online, and keep the phone plugged in with a USB-A to Lightning cable.")
+        pick = choose([("Resume", f"at “{stages.STEPS[start][1].replace('iOS 6', 'iOS ' + cur_ios)}”"),
+                       ("Start over", "from the first step")])
+        if pick is None:
+            return 0
+        if pick == 1:
+            reset_progress(state)
+            start = 0
+    if start == 0:
+        chosen = _pick_ios(ui, state, dev, requested=getattr(args, "ios", None))
+        if not chosen:
+            return 0
+        if chosen != state.get("ios"):
+            reset_progress(state)
+        state.set("ios", chosen)
+        cur_ios = chosen
+        heading(f"Install iOS {cur_ios} on your {dev.name}")
+        paragraph("Everything on the phone is erased. Back it up first. Allow about an hour and 15 GB of free space, stay "
+                  "online, and keep the phone plugged in with a USB-A to Lightning cable.")
+        pick = choose([("Start", ""), ("Cancel", "")])
+        if pick != 0:
+            return 0
+    state.set("progress_device", dev.key)
     ui.begin_run("install")
     return run(ui, stages.Pipeline(ui, state, start))
 
@@ -753,17 +819,139 @@ def cmd_doctor(ui, state, args):
     return 0
 
 
+SETTINGS_TOGGLES = [
+    ("beta_images",  "Beta images (iOS 7.1.2)", "show experimental WIP versions like iOS 7.1.2 (iPhone SE only)", False),
+    ("veteris",      "Install Veteris",         "include Veteris App Store workaround during iOS 6 setup",    True),
+    ("auto_update",  "Check for updates",       "check for Skeuse Manager updates",                           True),
+    ("auto_install", "Auto-install updates",    "apply Skeuse Manager updates automatically",                 True),
+]
+
+
+def _set_setting(state, key, value):
+    state.set(key, value)
+    if key == "beta_images" and not value and state.get("ios") == "7":
+        state.set("ios", "6")
+        reset_progress(state)
+
+
+def _check_updates_action(ui, state):
+    say(f"  {GREY}Checking GitHub for updates...{RESET}")
+    info = updater.check()
+    sk_info = updater.check_skeuse(devices.installed_release(state))
+    if not info:
+        if updater.last_error:
+            return f"could not check: {updater.last_error}"
+        if sk_info:
+            return f"Manager is up to date; Skeuse {sk_info['version']} is available for your phone"
+        return f"up to date (Manager {updater.VERSION})"
+    if os.path.isdir(os.path.join(core.APP_DIR, ".git")):
+        return f"Manager {info['version']} available (git checkout: update with git pull)"
+    if ui.confirm(f"Update Skeuse Manager to {info['version']}",
+                  f"Skeuse Manager {info['version']} is available (installed: {updater.VERSION}). Install it now?",
+                  "Update now", cancel_label="Later"):
+        say(f"  {GREY}Downloading Skeuse Manager {info['version']}...{RESET}")
+        updater.apply(info)
+        ok(f"Updated to Skeuse Manager {info['version']}; restarting...")
+        updater.restart()
+    return f"Manager {info['version']} available"
+
+
+def cmd_settings(ui, state, args, in_menu=False):
+    dev = devices.current(state)
+    inst_rel = devices.installed_release(state, dev)
+    upd_note = "Skeuse Manager & Skeuse OS"
+    back_label = "Back" if in_menu else "Done"
+    back_note = "return to main menu" if in_menu else "save and exit"
+
+    while True:
+        heading("Settings")
+        ver_line = f"Skeuse Manager {updater.VERSION}" + (f"  ·  Phone: Skeuse {inst_rel}" if inst_rel else "")
+        say(f"  {GREY}{ver_line}{RESET}")
+        say(f"  {GREY}Data: {core.DATA}{RESET}")
+        say(f"  {GREY}Logs: {core.LOG_DIR}{RESET}")
+        say()
+
+        actions = [("check_now", "Check for updates now", upd_note), ("back", back_label, back_note)]
+
+        if not TTY:
+            for i, (k, label, note, default) in enumerate(SETTINGS_TOGGLES, 1):
+                mark = "x" if bool(state.get(k, default)) else " "
+                say(f"  {i}  [{mark}] {label.ljust(26)} {note}")
+            say()
+            for j, (_, label, note) in enumerate(actions, len(SETTINGS_TOGGLES) + 1):
+                say(f"  {j}  {label.ljust(30)} {note}")
+            a = ask("Number to toggle/run (Enter or q to go back): ").strip().lower()
+            if a in ("", "q"):
+                return 0
+            if a.isdigit():
+                idx = int(a) - 1
+                if 0 <= idx < len(SETTINGS_TOGGLES):
+                    k, label, _, default = SETTINGS_TOGGLES[idx]
+                    nv = not bool(state.get(k, default))
+                    _set_setting(state, k, nv)
+                    ok(label, "on" if nv else "off")
+                    continue
+                act_idx = idx - len(SETTINGS_TOGGLES)
+                if 0 <= act_idx < len(actions):
+                    act = actions[act_idx][0]
+                    if act == "back":
+                        return 0
+                    upd_note = _check_updates_action(ui, state)
+                    continue
+            warn("Choose one of the listed numbers, or press Enter to go back.")
+            continue
+
+        cur = [0]
+        total = len(SETTINGS_TOGGLES) + len(actions)
+
+        def render():
+            rows = []
+            for i, (k, label, note, default) in enumerate(SETTINGS_TOGGLES):
+                on = bool(state.get(k, default))
+                sw = f"{BLUE}━━●{RESET}" if on else f"{TRACK}●━━{RESET}"
+                mark = f"{BLUE}❯{RESET}" if i == cur[0] else " "
+                text = f"  {mark} {sw}  {BOLD if i == cur[0] else ''}{label.ljust(26)}{RESET}"
+                rows.append((text, note))
+            rows.append(("", ""))
+            for j, (_, label, note) in enumerate(actions):
+                idx = len(SETTINGS_TOGGLES) + j
+                mark = f"{BLUE}❯{RESET} {BOLD}" if idx == cur[0] else "  "
+                rows.append((f"  {mark}{j + 1}    {label.ljust(26)}{RESET}", note))
+            return rows + [("", ""), ("  ", "↑↓ to move, Space/Enter to switch or select, 1-2 or q to go back")]
+
+        def handle(k):
+            if k in ("up", "down"):
+                cur[0] = (cur[0] + (1 if k == "down" else -1)) % total
+            elif k == "q":
+                return "back"
+            elif k in ("space", "enter") and cur[0] < len(SETTINGS_TOGGLES):
+                key, _, _, default = SETTINGS_TOGGLES[cur[0]]
+                _set_setting(state, key, not bool(state.get(key, default)))
+            elif k == "enter":
+                return actions[cur[0] - len(SETTINGS_TOGGLES)][0]
+            elif k.isdigit() and 0 < int(k) <= len(actions):
+                return actions[int(k) - 1][0]
+
+        res = _interactive(render, handle)
+        if res == "back":
+            return 0
+        if res == "check_now":
+            upd_note = _check_updates_action(ui, state)
+
+
 COMMANDS = {"boot": (cmd_boot, "start an installed phone"), "update": (cmd_update, "update Skeuse, keeping your data"),
-            "install": (cmd_install, "install iOS 6 (erases the phone)"), "check": (cmd_check, "check the phone's device key"),
-            "report": (cmd_report, "save a debug report"), "doctor": (cmd_doctor, "check this computer")}
+            "install": (cmd_install, "install iOS 6 or beta images (erases the phone)"),
+            "check": (cmd_check, "check the phone's device key"), "report": (cmd_report, "save a debug report"),
+            "doctor": (cmd_doctor, "check this computer"), "settings": (cmd_settings, "beta images, updates and defaults")}
 
 
 def banner(state):
     dev = devices.current(state)
     have = devices.installed_release(state, dev)
     status = f"Skeuse {have}" if have else "installed" if installed(state) else "Skeuse isn't installed from this computer"
+    beta_line = f"{YELLOW}Beta images: ON{RESET}  {GREY}(iOS 7.1.2 on iPhone SE){RESET}" if state.get("beta_images") else ""
     side = ["", f"{BOLD}Skeuse Manager{RESET} {GREY}{updater.VERSION}{RESET}", f"{GREY}iOS 6 on newer iPhones{RESET}", "",
-            f"{BOLD}{dev.name}{RESET}", status, ""]
+            f"{BOLD}{dev.name}{RESET}", status, beta_line]
     say()
     for n, i in enumerate(range(0, len(LOGO), 2)):
         tint = SHINE if n < 3 else BLUE if n < 4 else DEEP
@@ -775,31 +963,43 @@ def menu(ui, state, args):
     while True:
         banner(state)
         dev = devices.current(state)
+        beta = bool(state.get("beta_images")) and dev is devices.SE
         keys = ["boot", "update", "install"] if installed(state) else ["install", "update"]
-        keys += ["check", "report", "doctor"]
-        labels = {"boot": f"Start the {dev.short}", "update": "Update Skeuse",
-                  "install": "Install again" if installed(state) else "Install iOS 6",
-                  "check": "Check the phone's key", "report": "Debug report", "doctor": "Check this computer"}
+        keys += ["check", "report", "doctor", "settings"]
+        install_label = (("Install again (iOS 6 / 7 beta)" if beta else "Install again") if installed(state)
+                         else ("Install iOS 6 / 7 (beta)" if beta else "Install iOS 6"))
+        labels = {"boot": f"Start the {dev.short}", "update": "Update Skeuse", "install": install_label,
+                  "check": "Check the phone's key", "report": "Debug report", "doctor": "Check this computer",
+                  "settings": "Settings"}
         items = [(labels[k], COMMANDS[k][1]) for k in keys] + [("Different phone", "SE, 6s or 6s Plus"), ("Quit", "")]
         pick = choose(items)
         if pick is None or pick == len(items) - 1:
             return 0
         if pick < len(keys):
-            return COMMANDS[keys[pick]][0](ui, state, args)
+            k = keys[pick]
+            if k == "settings":
+                cmd_settings(ui, state, args, in_menu=True)
+                continue
+            return COMMANDS[k][0](ui, state, args)
         phones = [devices.by_key(k) for k in ("se", "6s", "6splus")]
         which = choose([(d.name, "") for d in phones])
         if which is not None:
             if phones[which] is not dev:   # another phone needs its own IPSW: start over
                 reset_progress(state)
+                if phones[which] is not devices.SE and state.get("ios") == "7":
+                    state.set("ios", "6")
             devices.select(phones[which], state)
 
 
 def main(argv):
     p = argparse.ArgumentParser(prog="skeuse", description="Skeuse Manager in the terminal. With no command: a menu.",
-                                epilog="\n".join(f"  {k:8} {v[1]}" for k, v in COMMANDS.items()),
+                                epilog="\n".join(f"  {k:8} {v[1]}" for k, v in COMMANDS.items()) +
+                                "\n\nDeprecated: pass --gui to launch the legacy Tk window (no further updates).",
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", nargs="?", choices=COMMANDS, metavar="command")
     p.add_argument("--phone", choices=["se", "6s", "6splus"], help="which iPhone (default: the one connected or used last)")
+    p.add_argument("--ios", choices=["6", "7"], help="which iOS to install (7 requires Beta images in settings)")
+    p.add_argument("--gui", action="store_true", help="launch the deprecated Tk GUI (no further updates)")
     args = p.parse_args(argv)
     if not (core.IS_MAC or core.IS_LINUX):
         print("Skeuse Manager runs on macOS and Linux.")
