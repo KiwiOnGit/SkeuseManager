@@ -1,0 +1,3 @@
+#!/bin/sh
+# Skeuse Manager in the terminal: ./skeuse for the menu, ./skeuse --help for the commands.
+exec "$(dirname "$0")/launch.sh" "$@"

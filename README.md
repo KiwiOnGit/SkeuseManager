@@ -20,12 +20,23 @@ On the iPhone 6s, iOS 6.1.4 has been tested on the Samsung A9 model (`N71AP`). T
 ## Run it
 
 ```bash
-./launch.sh          # or open "Skeuse Manager.app" on macOS
+./launch.sh         # or ./skeuse: interactive terminal menu (default)
+./launch.sh install # or run one command directly
+./launch.sh boot    # start an installed phone
+./launch.sh update  # update Skeuse, keeping your data
+./launch.sh check   # check the phone's device key
+./launch.sh report  # save a debug report
+./launch.sh doctor  # check this computer
+./launch.sh settings # configure beta images (such as iOS 7.1.2) and defaults
 ```
 
-It uses your system Python if it has Tk; otherwise it fetches a private one. You need one of the phones listed above, a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
+It defaults to the terminal CLI and needs no Tk (it uses your system Python 3.9–3.13, or fetches a private one automatically). You need one of the phones listed above, a good USB cable, about 15 GB free (25 GB on Linux while the image is built), and an internet connection. Linux needs `usbmuxd` running plus `curl xxd zip unzip bash`.
 
-![Settings](docs/settings.png)
+The tools' own output scrolls past as it arrives; the tool's progress (for example `  │ Uploading [=====>     ]  44%`) sits above a bar for the whole install. Ctrl-C asks the running step to stop safely (press it twice to force), and progress is saved in `data/state.json`, so running the same command again carries on where it stopped.
+
+`--phone se|6s|6splus` picks the phone when it isn't connected or wasn't used last (default: the connected phone, or the one used last). To test experimental **iOS 7.1.2** on iPhone SE, turn on **Beta images (iOS 7.1.2)** in **Settings** (`./launch.sh settings` or from the menu), or pass `--ios 7` after enabling it.
+
+> **Deprecated GUI:** The Tk window (`./launch.sh --gui`) is kept for compatibility only and receives no further updates.
 
 ### iPhone 6s display
 

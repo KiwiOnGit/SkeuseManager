@@ -4,7 +4,7 @@ import threading
 import traceback
 import time
 
-from . import build, core, devices, phone, phone_update, ramdisk, restore, toolchain
+from . import build, core, devices, phone, phone_update, ramdisk, restore, screen, toolchain
 from .core import Cancelled, StepError
 
 STEPS = [
@@ -96,6 +96,55 @@ ACTIVATION_INFO = [
 ]
 
 
+class Overall:
+    """How far an install is overall: the steps done, plus how far through the current step it is (its sub-steps
+    and the progress within the active one). A run with no steps (boot, update) is just its sub-steps."""
+
+    def __init__(self):
+        self.n = len(STEPS)
+        self.reset()
+
+    def reset(self):
+        self.skipped = set()
+        self.step = None      # index into STEPS; len(STEPS) when finished; None for a run without steps
+        self.keys = []        # the current step's sub-steps
+        self.sub = 0          # how many of them are through
+        self.pct = None       # progress within the active sub-step (0-100)
+
+    def set_skipped(self, keys):
+        self.skipped = set(keys)
+
+    def set_step(self, i):
+        self.step, self.keys, self.sub, self.pct = i, [], 0, None
+
+    def set_subs(self, items, active):
+        if items is not None:
+            self.keys = [k for k, _ in items]
+            self.sub, self.pct = 0, None
+        elif active == "done":
+            self.sub, self.pct = len(self.keys), None
+        elif active in self.keys:
+            self.sub, self.pct = self.keys.index(active), None
+
+    def set_progress(self, pct):
+        if pct is not None:
+            self.pct = max(0, min(100, pct))
+
+    def percent(self):
+        inside = 0.0
+        if self.keys:
+            inside = min(1.0, (self.sub + (self.pct or 0) / 100) / len(self.keys))
+        elif self.pct is not None:
+            inside = self.pct / 100
+        if self.step is None:
+            return None if not self.keys and self.pct is None else inside * 100
+        if self.step >= self.n:
+            return 100
+        total = max(1, sum(1 for k, _, _ in STEPS if k not in self.skipped))
+        before = sum(1 for i in range(self.step) if STEPS[i][0] not in self.skipped)
+        return min(100.0, (before + inside) / total * 100)
+
+
 class Ctx:
     def __init__(self, ui, state, cancel):
         self.ui, self.state, self.cancel = ui, state, cancel
@@ -121,6 +170,11 @@ class Ctx:
     def progress(self, pct, text=""):
         self.ui.set_progress(pct, text)
 
+    def tool(self, pct, label=""):
+        """A tool's own progress bar (e.g. Uploading [===>   ] 45%), separate from the step's progress."""
+        if hasattr(self.ui, "set_tool"):
+            self.ui.set_tool(pct, label)
+
 
 def _dl_progress(ctx, label):
     def cb(done, total, rate):
@@ -139,6 +193,7 @@ def step_prep(c):
             raise Cancelled()
     c.state.set("mode", mode)
     c.state.set("veteris_done", False)  # a fresh install installs Veteris again in the last step
+    c.state.set("rd_finish", False)     # set once the ramdisk has done the finish-up writes; then Finish up skips the restart
     c.ui.set_skipped(skipped(c.state))
     ios7 = is_ios7(c.state)
     c.ui.headline("Getting everything ready", "Downloading the tools and firmware.")
@@ -208,7 +263,11 @@ def _ensure_tools(c):
 def _restore_and_boot(c, ipsw, skeuse):
     r = restore.Restorer(c)
     c.subs(RESTORE_SUBS)
-    r.restore(ipsw, "", final=skeuse)
+    if skeuse:
+        with screen.restore_image(c, ipsw) as image:
+            r.restore(image, "", final=True)
+    else:
+        r.restore(ipsw, "", final=False)
     r.boot(skeuse=skeuse)
     c.ui.set_subs(None, "done")
 
@@ -310,7 +369,8 @@ def step_ios1033(c):
         c.ipsw1033 = toolchain.ensure_ipsw(toolchain.fw("1033", c.dev), _dl_progress(c, "iOS 10.3.3"), c.cancel)
     subs = [x for x in RESTORE_SUBS if x[0] not in ("blocks", "boot")]
     c.subs(subs)
-    restore.Restorer(c).restore(c.ipsw1033, "")
+    with screen.restore_image(c, c.ipsw1033) as image:
+        restore.Restorer(c).restore(image, "")
     c.ui.set_subs(None, "done")
 
 
@@ -331,16 +391,28 @@ def step_ios6(c):
     var = [("rd_dfu", "Enter DFU mode"), ("rd_boot", "Start the ramdisk"), ("rd_var", "Prepare the data volume")]
     c.subs(base + var + tail)
     if not c.state.get("ios6_restored"):
-        r.restore(c.skeuse_ipsw, "", final=True)
+        with screen.restore_image(c, c.skeuse_ipsw) as image:
+            r.restore(image, "", final=True)
         c.state.set("ios6_restored", True)
     if not c.state.get("var_fixed"):
         rd = ramdisk.Ramdisk(c)
         rd.boot(r)
         rd.connect()
+        rd.screen = screen.Screen(c.log)
+        rd.screen.start(rd)
         rd.recreate_var(data_tar)
         if not ios7:
+            rd.screen.show(100, "fix")
             rd.fix_ios6_system()
+            hack = c.state.get("mode") == "hack"
+            saved = None if hack else ramdisk.saved()
+            if not hack and not saved:
+                c.log("No saved activation files; the activation will be applied after first start.")
+            rd.finish_ios6(hack, saved, c.state.get("enhancements"), phone_update.stamp_files(build.RELEASE, c.log, dev=c.dev))
+            c.state.set("rd_finish", True)
+        rd.screen.show(100, "restart")
         rd.reboot()  # clean reboot: a hard reset loses the ramdisk's writes
+        rd.screen.stop()
         c.state.set("var_fixed", True)
         time.sleep(5)
     r.boot(skeuse=True)
@@ -395,15 +467,19 @@ def _cellular_option(c, ssh):
 def step_finish(c):
     _ensure_tools(c)
     c.ui.headline("Finishing up", "Skeuse is starting for the first time.")
-    c.subs(FINISH_SUBS)
+    c.subs(FINISH_SUBS if not c.state.get("rd_finish") else
+            [x for x in FINISH_SUBS if x[0] not in ("records", "restart", "boot")])
     c.sub("wait")
     c.ui.set_progress(None, "Waiting for Skeuse to come up (a few minutes)... If stuck on the checkra1n screen, stop and use 'Boot my phone'.")
     ssh = phone.Ssh().connect(c.cancel, timeout=600, log=c.log)
+    rd_finish = c.state.get("rd_finish")
     hack = c.state.get("mode") == "hack"
     saved = None if hack else ramdisk.saved()
     try:
         phone.park_commcenter(ssh, c.log)
-        if hack or saved:
+        if rd_finish:
+            c.log("Activation, enhancements and release stamp were applied by the ramdisk; no restart needed.")
+        elif hack or saved:
             c.sub("records")
             if hack:
                 phone.hacktivate(ssh, c.log)
@@ -433,10 +509,11 @@ def step_finish(c):
                 c.state.set("veteris_done", True)
             except StepError as e:   # optional: never fail the install over it
                 c.ui.say("Veteris was not installed", str(e) + "\n\nSkeuse itself is installed; only Veteris is missing.")
-        if c.state.get("enhancements"):
+        if c.state.get("enhancements") and not rd_finish:
             phone.apply_enhancements(ssh, c.state.get("enhancements"), c.log)
         _cellular_option(c, ssh)
-        phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log, dev=c.dev)
+        if not rd_finish:
+            phone_update.stamp_fresh_install(ssh, build.RELEASE, c.log, dev=c.dev)
         c.sub("ssh")
         _password_dialog(c, ssh)
     finally:

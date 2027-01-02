@@ -267,6 +267,21 @@ def normal_ios_version(product_type=None):
 
 
 # ---------------------------------------------------------------- processes
+BAR_LINE = re.compile(r"^(.*?)\s*\[[=> #.-]*\]\s*(\d{1,3}(?:\.\d+)?)\s*%$")     # Uploading [===   ]  6.1%
+BAR_TEXT = re.compile(r"^(Uploading|Downloading)\s+(\d{1,3}(?:\.\d+)?)\s*%$")   # Uploading 100%
+BAR_PART = re.compile(r"^(Uploading):\s*(\d+(?:\.\d+)?)\s*$")                   # Uploading:   0.4  (a part, 0.0 to 1.0)
+RESTORE_PROGRESS = re.compile(r"^progress:\s*(\d+)\s+([0-9.]+)\s*$")            # progress: 2 0.440045 (stage, part)
+
+
+def bar_line(s):
+    """(label, percent) if a tool's line redraws its progress bar, else None."""
+    for rx, scale in ((BAR_LINE, 1), (BAR_TEXT, 1), (BAR_PART, 100)):
+        m = rx.match(s)
+        if m:
+            return m.group(1), min(100.0, float(m.group(2)) * scale)
+    return None
+
+
 class Proc:
     """Run a command on a pty so tools print live (they buffer on plain pipes). Cancellable."""
 

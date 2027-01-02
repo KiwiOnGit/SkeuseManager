@@ -220,7 +220,7 @@ def _extract_im4p_and_im4m(kc_bytes, work_dir, log, cancel):
     im4p_path = os.path.join(work_dir, "phone_kc.im4p")
     im4m_path = os.path.join(work_dir, "phone_kc.im4m")
     p = Proc([sys.executable, "-m", "pyimg4", "img4", "extract", "-i", kc_path, "-p", im4p_path, "-m", im4m_path],
-             env=build.env(), on_line=lambda s: None, cancel=cancel)
+             env=build.env(), on_line=log, cancel=cancel)
     if p.wait(timeout=120) == 0 and os.path.exists(im4p_path) and os.path.exists(im4m_path):
         return open(im4p_path, "rb").read(), open(im4m_path, "rb").read()
     # Maybe it was stored as a bare IM4P
@@ -469,14 +469,13 @@ def _stream_tar_to_mnt1(rd, tar_gz_path, progress=None, cancel=None):
 
 
 # ---------------------------------------------------------------- fresh install stamp
-def stamp_fresh_install(ssh, release_version, log, dev=None):
-    """Best-effort: record the installed Skeuse version & root manifest after a fresh install. On a phone with a
-    hardware step (6s family) that is the manifest of the final packaged tree, hardware files included."""
+def stamp_files(release_version, log, dev=None):
+    """The (phone path, bytes) pairs for the fresh-install stamp, or [] when there is nothing to record."""
     try:
         meta_path = os.path.join(build.REL_DIR, "release.json")
         overlay_path = os.path.join(build.REL_DIR, "skeuse-overlay.tar")
         if not (os.path.exists(meta_path) and os.path.exists(overlay_path)):
-            return
+            return []
         dev = dev or devices.current()
         meta = json.load(open(meta_path))
         version = release_version or meta.get("version") or build.RELEASE
@@ -497,11 +496,22 @@ def stamp_fresh_install(ssh, release_version, log, dev=None):
             "kernel_n69u_sha256": meta.get("kernel_n69u", {}).get("sha256"),
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-        ssh.put("/" + RELEASE_STAMP, json.dumps(stamp, indent=1).encode(), 0o644)
-        ssh.put("/" + MANIFEST_STAMP, compact_manifest_bytes(man), 0o644)
         log(f"Recorded Skeuse {stamp['version']} manifest on phone ({kind}).")
+        return [("/" + RELEASE_STAMP, json.dumps(stamp, indent=1).encode()),
+                ("/" + MANIFEST_STAMP, compact_manifest_bytes(man))]
     except Exception as e:
         log(f"Note: could not save release manifest on phone ({e}).")
+        return []
+
+
+def stamp_fresh_install(ssh, release_version, log, dev=None):
+    """Best-effort: record the installed Skeuse version & root manifest after a fresh install. On a phone with a
+    hardware step (6s family) that is the manifest of the final packaged tree, hardware files included."""
+    for path, data in stamp_files(release_version, log, dev):
+        try:
+            ssh.put(path, data, 0o644)
+        except Exception as e:
+            log(f"Note: could not save {path} on the phone ({e}).")
 
 
 # ---------------------------------------------------------------- main update flow

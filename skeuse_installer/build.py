@@ -209,7 +209,10 @@ def _attach(dmg, mnt, owners, log):
         return
     os.makedirs(mnt, exist_ok=True)
     cmd = ["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mnt] + (["-owners", "on"] if owners else []) + [dmg]
+    log("$ " + " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True)
+    for line in (r.stdout + r.stderr).splitlines():
+        log(line)
     if r.returncode != 0:
         raise StepError("Could not open the firmware image.\n" + r.stderr[-300:])
 
